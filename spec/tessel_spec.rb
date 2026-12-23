@@ -129,6 +129,34 @@ RSpec.describe Tessel do
     expect((0..2).map { |y| column[0, y][0] }).to eq([1, 1, 2])
   end
 
+  it "round trips pixels through every PNG filter and color type" do
+    opaque = Tessel::Image.from_rgba(5, 4, Array.new(20) { |i| [i * 37 % 256, i * 91 % 256, i * 13 % 256, 255] }.flatten.pack("C*"))
+    translucent = Tessel::Image.from_rgba(5, 4, Array.new(20) { |i| [i * 37 % 256, i * 91 % 256, i * 13 % 256, i * 12] }.flatten.pack("C*"))
+    %i[none sub up average paeth adaptive].each do |filter|
+      expect(Tessel.decode(Tessel::PNG.encode(translucent, filter: filter)).bytes).to eq(translucent.bytes)
+      expect(Tessel.decode(Tessel::PNG.encode(opaque, filter: filter, color_type: :rgb)).bytes).to eq(opaque.bytes)
+    end
+  end
+
+  it "decodes packed samples, palettes, 16-bit channels, and transparent colors" do
+    png = lambda do |width, height, bit_depth, color_type, rows, extra = {}, interlace: 0|
+      output = Tessel::SIGNATURE.dup
+      Tessel::PNG::Chunk.write(output, "IHDR", [width, height, bit_depth, color_type, 0, 0, interlace].pack("N2C5"))
+      extra.each { |type, data| Tessel::PNG::Chunk.write(output, type, data) }
+      Tessel::PNG::Chunk.write(output, "IDAT", Zlib::Deflate.deflate(rows.pack("C*")))
+      Tessel::PNG::Chunk.write(output, "IEND", "")
+      Tessel.decode(output).bytes.unpack("C*").each_slice(4).to_a
+    end
+
+    expect(png.call(3, 1, 2, 0, [0, 0b00_01_11_00], { "tRNS" => [1].pack("n") })).to eq([[0, 0, 0, 255], [85, 85, 85, 0], [255, 255, 255, 255]])
+    expect(png.call(2, 1, 4, 3, [0, 0x10], { "PLTE" => [1, 2, 3, 4, 5, 6].pack("C*"), "tRNS" => [9].pack("C") })).to eq([[4, 5, 6, 255], [1, 2, 3, 9]])
+    expect(png.call(1, 1, 16, 2, [0, 0x80, 0, 0, 1, 0xff, 0xff], { "tRNS" => [0x8000, 1, 0xffff].pack("n3") })).to eq([[128, 0, 255, 0]])
+    expect(png.call(1, 1, 16, 4, [0, 0x80, 0, 0x40, 0])).to eq([[128, 128, 128, 64]])
+    # Adam7 on 2x2: pass 1 holds (0, 0), pass 6 holds (1, 0), and pass 7 holds row 1.
+    expect(png.call(2, 2, 8, 0, [0, 10, 0, 20, 0, 30, 40], interlace: 1).map(&:first)).to eq([10, 20, 30, 40])
+    expect { png.call(1, 1, 8, 3, [0, 1], { "PLTE" => "\0\0\0" }) }.to raise_error(Tessel::DecodeError, /palette index/)
+  end
+
   it "builds a deterministic exact palette for a two-color image" do
     image = Tessel::Image.from_rgba(2, 1, [255, 0, 0, 255, 0, 0, 255, 255].pack("C*"))
     palette = Tessel::Quantize.palette_for(image, colors: 2)

@@ -56,6 +56,17 @@ module Tessel
     end
   end
 
+  module Pixels
+    module_function
+
+    def rgba_from_rgb(bytes)
+      return "".b if bytes.empty?
+
+      bytes.unpack("a3" * (bytes.bytesize / 3)).join("\xFF".b) << 255
+    end
+  end
+  private_constant :Pixels
+
   class Image
     attr_reader :width, :height, :metadata
 
@@ -316,50 +327,106 @@ module Tessel
     module Filters
       module_function
 
+      # Both directions prepend bpp zero bytes, so the first pixel has neighbors too.
       def unfilter(type, row, previous, bpp)
-        bytes = row.bytes
-        prior = previous ? previous.bytes : Array.new(bytes.length, 0)
+        raise DecodeError, "unknown PNG filter: #{type}" unless type.between?(0, 4)
+        return row.b if type.zero?
+
+        bytes = pad(row, bpp)
+        prior = previous ? pad(previous, bpp) : Array.new(bytes.length, 0)
+        size = bytes.length
+        index = bpp
         case type
-        when 0 then bytes
-        when 1 then bytes.each_index { |i| bytes[i] = (bytes[i] + (i >= bpp ? bytes[i - bpp] : 0)) & 255 }
-        when 2 then bytes.each_index { |i| bytes[i] = (bytes[i] + prior[i]) & 255 }
-        when 3 then bytes.each_index { |i| bytes[i] = (bytes[i] + (((i >= bpp ? bytes[i - bpp] : 0) + prior[i]) / 2)) & 255 }
-        when 4 then bytes.each_index { |i| bytes[i] = (bytes[i] + paeth(i >= bpp ? bytes[i - bpp] : 0, prior[i], i >= bpp ? prior[i - bpp] : 0)) & 255 }
-        else raise DecodeError, "unknown PNG filter: #{type}"
+        when 1
+          while index < size
+            bytes[index] = (bytes[index] + bytes[index - bpp]) & 255
+            index += 1
+          end
+        when 2
+          while index < size
+            bytes[index] += prior[index]
+            index += 1
+          end
+        when 3
+          while index < size
+            bytes[index] = (bytes[index] + (bytes[index - bpp] + prior[index]) / 2) & 255
+            index += 1
+          end
+        when 4
+          while index < size
+            left = bytes[index - bpp]
+            up = prior[index]
+            upper_left = prior[index - bpp]
+            left_distance = (up - upper_left).abs
+            up_distance = (left - upper_left).abs
+            upper_left_distance = (left + up - upper_left - upper_left).abs
+            predictor = if left_distance <= up_distance && left_distance <= upper_left_distance
+              left
+            else
+              up_distance <= upper_left_distance ? up : upper_left
+            end
+            bytes[index] = (bytes[index] + predictor) & 255
+            index += 1
+          end
         end
-        bytes.pack("C*").b
+        bytes.drop(bpp).pack("C*")
       end
 
       def filter(type, row, previous, bpp)
-        bytes = row.bytes
-        prior = previous ? previous.bytes : Array.new(bytes.length, 0)
-        bytes.each_index.map do |i|
-          left = i >= bpp ? bytes[i - bpp] : 0
-          up = prior[i]
-          upper_left = i >= bpp ? prior[i - bpp] : 0
-          value = case type
-          when 0 then bytes[i]
-          when 1 then bytes[i] - left
-          when 2 then bytes[i] - up
-          when 3 then bytes[i] - ((left + up) / 2)
-          when 4 then bytes[i] - paeth(left, up, upper_left)
-          else raise ArgumentError, "unknown PNG filter: #{type}"
+        raise ArgumentError, "unknown PNG filter: #{type}" unless type.between?(0, 4)
+        return row.b if type.zero?
+
+        bytes = pad(row, bpp)
+        prior = previous ? pad(previous, bpp) : Array.new(bytes.length, 0)
+        output = row.bytes
+        size = output.length
+        index = 0
+        case type
+        when 1
+          while index < size
+            output[index] -= bytes[index]
+            index += 1
           end
-          value & 255
-        end.pack("C*").b
+        when 2
+          while index < size
+            output[index] -= prior[index + bpp]
+            index += 1
+          end
+        when 3
+          while index < size
+            output[index] -= (bytes[index] + prior[index + bpp]) / 2
+            index += 1
+          end
+        when 4
+          while index < size
+            left = bytes[index]
+            up = prior[index + bpp]
+            upper_left = prior[index]
+            left_distance = (up - upper_left).abs
+            up_distance = (left - upper_left).abs
+            upper_left_distance = (left + up - upper_left - upper_left).abs
+            output[index] -= if left_distance <= up_distance && left_distance <= upper_left_distance
+              left
+            else
+              up_distance <= upper_left_distance ? up : upper_left
+            end
+            index += 1
+          end
+        end
+        output.pack("C*")
       end
 
-      def paeth(a, b, c)
-        p = a + b - c
-        pa = (p - a).abs
-        pb = (p - b).abs
-        pc = (p - c).abs
-        pa <= pb && pa <= pc ? a : (pb <= pc ? b : c)
+      def pad(row, bpp)
+        Array.new(bpp, 0).concat(row.bytes)
       end
-      private_class_method :paeth
+      private_class_method :pad
     end
 
     module Encoder
+      FILTERS = { none: [0], sub: [1], up: [2], average: [3], paeth: [4], adaptive: [0, 1, 2, 3, 4] }.freeze
+      BYTE_COSTS = Array.new(256) { |byte| byte < 128 ? byte : 256 - byte }.freeze
+      private_constant :FILTERS, :BYTE_COSTS
+
       module_function
 
       def encode(image, color_type: :rgba, filter: :none, level: Zlib::DEFAULT_COMPRESSION, metadata: image.metadata)
@@ -368,29 +435,23 @@ module Tessel
         type = { grayscale: 0, gray: 0, rgb: 2, palette: 3, gray_alpha: 4, rgba: 6 }.fetch(color_type.to_sym) { raise UnsupportedError, "unsupported PNG color type" }
         raise UnsupportedError, "palette PNG output needs an explicit palette" if type == 3
 
+        kinds = FILTERS.fetch(filter.to_sym) { raise ArgumentError, "unknown PNG filter: #{filter}" }
         raw = "".b
         previous = nil
         data = image.instance_variable_get(:@data)
         channels = { 0 => 1, 2 => 3, 4 => 2, 6 => 4 }.fetch(type)
         (0...image.height).each do |y|
-          rgba = data.byteslice(y * image.width * 4, image.width * 4).bytes.each_slice(4)
+          rgba = data.byteslice(y * image.width * 4, image.width * 4)
           row = case type
-          when 0 then rgba.map { |r, g, b, _a| (0.299 * r + 0.587 * g + 0.114 * b).round }.pack("C*")
-          when 2 then rgba.flat_map { |r, g, b, _a| [r, g, b] }.pack("C*")
-          when 4 then rgba.flat_map { |r, g, b, a| [(0.299 * r + 0.587 * g + 0.114 * b).round, a] }.pack("C*")
-          else rgba.to_a.flatten.pack("C*")
+          when 0 then rgba.bytes.each_slice(4).map { |r, g, b, _a| (0.299 * r + 0.587 * g + 0.114 * b).round }.pack("C*")
+          when 2 then rgba.unpack("a3x" * image.width).join
+          when 4 then rgba.bytes.each_slice(4).flat_map { |r, g, b, a| [(0.299 * r + 0.587 * g + 0.114 * b).round, a] }.pack("C*")
+          else rgba
           end
-          selected = case filter.to_sym
-          when :none then 0
-          when :sub then 1
-          when :up then 2
-          when :average then 3
-          when :paeth then 4
-          when :adaptive
-            (0..4).min_by { |kind| Filters.filter(kind, row, previous, channels).bytes.sum { |byte| byte < 128 ? byte : 256 - byte } }
-          else raise ArgumentError, "unknown PNG filter: #{filter}"
-          end
-          raw << selected.chr << Filters.filter(selected, row, previous, channels)
+          candidates = kinds.map { |kind| [kind, Filters.filter(kind, row, previous, channels)] }
+          candidates = [candidates.min_by { |_, bytes| bytes.each_byte.sum { |byte| BYTE_COSTS[byte] } }] if candidates.length > 1
+          selected, filtered = candidates.first
+          raw << selected.chr << filtered
           previous = row
         end
 
@@ -534,19 +595,22 @@ module Tessel
         end
         raise DecodeError, "PNG decompressed size mismatch" unless inflated.bytesize == expected
 
-        rgba = "\0".b * (width * height * 4)
+        pixels = pixel_table(bit_depth, color_type, palette, transparency)
+        bpp = [1, bits_per_pixel / 8].max
         cursor = 0
         if interlace.zero?
+          rgba = String.new(capacity: width * height * 4, encoding: Encoding::BINARY)
           previous = nil
-          (0...height).each do |y|
+          height.times do
             filter = inflated.getbyte(cursor)
             row = inflated.byteslice(cursor + 1, row_bytes)
             cursor += row_bytes + 1
-            decoded = Filters.unfilter(filter, row, previous, [1, (bits_per_pixel + 7) / 8].max)
-            write_row(rgba, width, y, decoded, bit_depth, color_type, palette, transparency, output_width: width)
+            decoded = Filters.unfilter(filter, row, previous, bpp)
+            rgba << rgba_row(decoded, width, bit_depth, color_type, pixels, transparency)
             previous = decoded
           end
         else
+          rgba = "\0".b * (width * height * 4)
           ADAM7.each do |x_start, y_start, x_step, y_step|
             pass_width = pass_size(width, x_start, x_step)
             pass_height = pass_size(height, y_start, y_step)
@@ -557,8 +621,11 @@ module Tessel
               filter = inflated.getbyte(cursor)
               row = inflated.byteslice(cursor + 1, pass_row_bytes)
               cursor += pass_row_bytes + 1
-              decoded = Filters.unfilter(filter, row, previous, [1, (bits_per_pixel + 7) / 8].max)
-              write_row(rgba, pass_width, pass_y, decoded, bit_depth, color_type, palette, transparency, output_width: width, x_start: x_start, y_start: y_start, x_step: x_step, y_step: y_step)
+              decoded = Filters.unfilter(filter, row, previous, bpp)
+              row_start = ((y_start + pass_y * y_step) * width + x_start) * 4
+              rgba_row(decoded, pass_width, bit_depth, color_type, pixels, transparency).unpack("a4" * pass_width).each_with_index do |pixel, x|
+                rgba[row_start + x * x_step * 4, 4] = pixel
+              end
               previous = decoded
             end
           end
@@ -574,53 +641,52 @@ module Tessel
       end
       private_class_method :pass_size
 
-      def write_row(output, row_width, pass_y, row, bit_depth, color_type, palette, transparency, output_width:, x_start: 0, y_start: 0, x_step: 1, y_step: 1)
-        (0...row_width).each do |source_x|
-          pixel = pixel_rgba(row, source_x, bit_depth, color_type, palette, transparency)
-          x = x_start + source_x * x_step
-          y = y_start + pass_y * y_step
-          output[(y * output_width + x) * 4, 4] = pixel
-        end
-      end
-      private_class_method :write_row
-
-      def pixel_rgba(row, x, bit_depth, color_type, palette, transparency)
-        sample = lambda do |index|
-          if bit_depth == 16
-            row.getbyte(index * 2) * 256 + row.getbyte(index * 2 + 1)
-          elsif bit_depth < 8
-            per_byte = 8 / bit_depth
-            byte = row.getbyte(index / per_byte)
-            shift = (per_byte - 1 - index % per_byte) * bit_depth
-            (byte >> shift) & ((1 << bit_depth) - 1)
-          else
-            row.getbyte(index)
+      # Maps each grayscale or palette sample of up to 8 bits to its packed RGBA pixel.
+      def pixel_table(bit_depth, color_type, palette, transparency)
+        if color_type == 3
+          alphas = transparency ? transparency.bytes : []
+          palette.bytes.each_slice(3).with_index.map { |rgb, index| [*rgb, alphas[index] || 255].pack("C4").unpack1("L") }
+        elsif color_type.zero? && bit_depth <= 8
+          maximum = (1 << bit_depth) - 1
+          transparent = transparency.unpack1("n") & maximum if transparency
+          Array.new(maximum + 1) do |sample|
+            value = (sample * 255 + maximum / 2) / maximum
+            [value, value, value, sample == transparent ? 0 : 255].pack("C4").unpack1("L")
           end
         end
-        convert = ->(value) { bit_depth == 16 ? ((value * 255 + 32_767) / 65_535) : ((value * 255 + ((1 << bit_depth) - 1) / 2) / ((1 << bit_depth) - 1)) }
+      end
+      private_class_method :pixel_table
+
+      def rgba_row(row, width, bit_depth, color_type, pixels, transparency)
+        return row if color_type == 6 && bit_depth == 8
+        return samples(row, width, bit_depth).map! { |sample| pixels[sample] || raise(DecodeError, "PNG palette index out of range") }.pack("L*") if pixels
+
+        samples = samples(row, width, bit_depth)
+        values = bit_depth == 16 ? samples.map { |sample| (sample * 255 + 32_767) / 65_535 } : samples
         case color_type
-        when 0
-          gray = sample.call(x)
-          transparent = transparency && (bit_depth == 16 ? transparency.unpack1("n") : transparency.unpack1("n") & ((1 << bit_depth) - 1)) == gray
-          value = convert.call(gray)
-          [value, value, value, transparent ? 0 : 255].pack("C4")
-        when 2
-          values = 3.times.map { |index| sample.call(x * 3 + index) }
-          transparent = transparency && values == transparency.unpack("n3")
-          [*values.map { |value| convert.call(value) }, transparent ? 0 : 255].pack("C4")
-        when 3
-          index = sample.call(x)
-          raise DecodeError, "PNG palette index out of range" unless palette && index * 3 + 2 < palette.bytesize
-          [*palette.byteslice(index * 3, 3).bytes, transparency&.getbyte(index) || 255].pack("C4")
-        when 4
-          gray = convert.call(sample.call(x * 2))
-          alpha = convert.call(sample.call(x * 2 + 1))
-          [gray, gray, gray, alpha].pack("C4")
-        when 6
-          4.times.map { |index| convert.call(sample.call(x * 4 + index)) }.pack("C4")
+        when 0, 2
+          rgb = color_type.zero? ? values.flat_map { |value| [value, value, value] } : values
+          rgba = Pixels.rgba_from_rgb(rgb.pack("C*"))
+          if transparency
+            transparent = transparency.unpack("n*")
+            samples.each_slice(transparent.length).with_index { |color, x| rgba.setbyte(x * 4 + 3, 0) if color == transparent }
+          end
+          rgba
+        when 4 then values.each_slice(2).flat_map { |gray, alpha| [gray, gray, gray, alpha] }.pack("C*")
+        else values.pack("C*")
         end
       end
-      private_class_method :pixel_rgba
+      private_class_method :rgba_row
+
+      def samples(row, width, bit_depth)
+        return row.unpack("n*") if bit_depth == 16
+        return row.bytes if bit_depth == 8
+
+        mask = (1 << bit_depth) - 1
+        shifts = (0..8 - bit_depth).step(bit_depth).to_a.reverse
+        row.each_byte.flat_map { |byte| shifts.map { |shift| (byte >> shift) & mask } }.first(width)
+      end
+      private_class_method :samples
 
       def parse_metadata(chunks, remaining)
         chunks.each_with_object({}) do |(type, data), metadata|
