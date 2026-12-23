@@ -850,23 +850,42 @@ module Tessel
       offset = bytes.byteslice(10, 4).unpack1("L<")
       header_size = bytes.byteslice(14, 4).unpack1("L<")
       width, height, planes, depth, compression = bytes.byteslice(18, 16).unpack("l<l<S<S<L<")
-      raise UnsupportedError, "unsupported BMP" unless header_size >= 40 && planes == 1 && [24, 32].include?(depth) && compression.zero?
+      raise UnsupportedError, "unsupported BMP" unless header_size >= 40 && planes == 1 && [24, 32].include?(depth) && (compression.zero? || (compression == 3 && depth == 32))
       top_down = height.negative?
       height = height.abs
       raise DecodeError, "invalid BMP dimensions" unless width.positive? && height.positive?
       raise LimitError, "image exceeds pixel limit" if width * height > max_pixels
       row_size = ((width * depth + 31) / 32) * 4
       raise DecodeError, "truncated BMP pixel data" if offset < 54 || offset + row_size * height > bytes.bytesize
+      shifts = mask_shifts(bytes, header_size) if compression == 3
       output = "".b
       height.times do |row|
         source_y = top_down ? row : height - row - 1
         data = bytes.byteslice(offset + source_y * row_size, width * depth / 8)
-        output << data.bytes.each_slice(depth / 8).flat_map { |b, g, r, a| [r, g, b, a || 255] }.pack("C*")
+        rgba = if shifts
+          data.unpack("L<*").flat_map { |pixel| shifts.map { |shift| shift ? (pixel >> shift) & 255 : 255 } }
+        else
+          data.bytes.each_slice(depth / 8).flat_map { |b, g, r, a| [r, g, b, a || 255] }
+        end
+        output << rgba.pack("C*")
       end
       Image.from_rgba(width, height, output)
     rescue StandardError => e
       raise e if e.is_a?(Tessel::Error) || e.is_a?(ArgumentError)
       raise DecodeError, "invalid BMP: #{e.message}"
     end
+
+    # Returns the bit offset of each RGBA channel, with nil for a missing alpha channel.
+    def mask_shifts(bytes, header_size)
+      masks = bytes.byteslice(54, header_size >= 56 ? 16 : 12).unpack("L<*")
+      raise DecodeError, "truncated BMP color masks" if masks.length < 3
+      masks[3] = 0 if masks.length == 3
+      masks.each_with_index.map do |mask, channel|
+        next if channel == 3 && mask.zero?
+
+        [0, 8, 16, 24].find { |shift| mask == 0xff << shift } || raise(UnsupportedError, "unsupported BMP color masks")
+      end
+    end
+    private_class_method :mask_shifts
   end
 end

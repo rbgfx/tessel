@@ -51,6 +51,21 @@ RSpec.describe Tessel do
     expect(Tessel.decode(Tessel::BMP.encode(image)).bytes).to eq(image.bytes)
   end
 
+  it "reads 32-bit BMP files that place channels with bit masks" do
+    bitfields = lambda do |header_size, masks, pixel|
+      info = [header_size, 1, 1, 1, 32, 3, 4, 0, 0, 0, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
+      body = info + masks.pack("L<*")
+      body = body.ljust(header_size, "\0") if header_size > 40
+      "BM".b + [18 + body.bytesize, 0, 0, 14 + body.bytesize].pack("L<S<S<L<") + body + pixel
+    end
+
+    argb = [0xff0000, 0xff00, 0xff, 0xff000000]
+    expect(Tessel.decode(bitfields.call(124, argb, "\x1e\x14\x0a\x80".b))[0, 0]).to eq([10, 20, 30, 128])
+    expect(Tessel.decode(bitfields.call(40, argb.first(3), "\x1e\x14\x0a\x00".b))[0, 0]).to eq([10, 20, 30, 255])
+    expect(Tessel.decode(bitfields.call(40, [0xff, 0xff00, 0xff0000], "\x1e\x14\x0a\x00".b))[0, 0]).to eq([30, 20, 10, 255])
+    expect { Tessel.decode(bitfields.call(40, [0x3ff00000, 0xffc00, 0x3ff], "\0\0\0\0".b)) }.to raise_error(Tessel::UnsupportedError)
+  end
+
   it "rejects truncated PPM headers and invalid sample data" do
     expect { Tessel.decode("P6\n2 ") }.to raise_error(Tessel::DecodeError)
     expect { Tessel.decode("P6\n1 1\n255\n\x00".b) }.to raise_error(Tessel::DecodeError)
