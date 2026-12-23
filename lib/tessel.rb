@@ -278,13 +278,14 @@ module Tessel
         end
         if source_alpha.positive?
           offset = target + index
-          destination_alpha = @data.getbyte(offset + 3)
-          inverse = 255 - source_alpha
-          output_alpha = source_alpha + destination_alpha * inverse / 255
-          @data.setbyte(offset, (source.getbyte(index) * source_alpha + @data.getbyte(offset) * destination_alpha * inverse / 255) / output_alpha)
-          @data.setbyte(offset + 1, (source.getbyte(index + 1) * source_alpha + @data.getbyte(offset + 1) * destination_alpha * inverse / 255) / output_alpha)
-          @data.setbyte(offset + 2, (source.getbyte(index + 2) * source_alpha + @data.getbyte(offset + 2) * destination_alpha * inverse / 255) / output_alpha)
-          @data.setbyte(offset + 3, output_alpha)
+          # Both weights are scaled by 255, so the division truncates only once.
+          source_weight = source_alpha * 255
+          destination_weight = @data.getbyte(offset + 3) * (255 - source_alpha)
+          total = source_weight + destination_weight
+          @data.setbyte(offset, (source.getbyte(index) * source_weight + @data.getbyte(offset) * destination_weight) / total)
+          @data.setbyte(offset + 1, (source.getbyte(index + 1) * source_weight + @data.getbyte(offset + 1) * destination_weight) / total)
+          @data.setbyte(offset + 2, (source.getbyte(index + 2) * source_weight + @data.getbyte(offset + 2) * destination_weight) / total)
+          @data.setbyte(offset + 3, total / 255)
         end
         index += 4
       end

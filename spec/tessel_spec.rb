@@ -129,6 +129,14 @@ RSpec.describe Tessel do
     expect((0..2).map { |y| column[0, y][0] }).to eq([1, 1, 2])
   end
 
+  it "keeps a color unchanged when it is blended over itself on a translucent surface" do
+    [[1, 2], [3, 3], [40, 60], [128, 128], [254, 1]].each do |source_alpha, destination_alpha|
+      image = Tessel::Image.new(1, 1, fill: [255, 100, 7, destination_alpha])
+      image.fill_rect(0, 0, 1, 1, [255, 100, 7, source_alpha], blend: :alpha)
+      expect(image[0, 0].first(3)).to eq([255, 100, 7])
+    end
+  end
+
   it "clips masks and scales their coverage by the color alpha" do
     mask = Struct.new(:width, :height, :bytes).new(3, 2, [255, 128, 0, 0, 255, 255].pack("C*"))
     target = Tessel::Image.new(2, 2, fill: "#000000")
