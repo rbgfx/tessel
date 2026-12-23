@@ -88,17 +88,19 @@ module Tessel
     def nearest_index(palette)
       everything = palette.each_with_index.map { |color, index| [*color, index] }
       candidates = [16, 8, 4].reduce(Hash.new(everything)) do |wider, size|
-        # A color is at most half a diagonal away from the center, so its closest entry
-        # is at most a whole diagonal further away than the center's. sqrt(3) is below 1.75.
-        diagonal = 1.75 * size
         Hash.new do |cubes, cube|
           red = (cube >> 16) + size / 2
           green = ((cube >> 8) & 255) + size / 2
           blue = (cube & 255) + size / 2
           entries = wider[cube & (0x01010100 - 0x020202 * size)]
           distances = entries.map { |entry| (entry[0] - red)**2 + (entry[1] - green)**2 + (entry[2] - blue)**2 }
-          limit = (Math.sqrt(distances.min) + diagonal)**2
-          cubes[cube] = entries.select.with_index { |_, index| distances[index] <= limit }
+          best_distance = distances.min
+          best_red, best_green, best_blue = entries[distances.index(best_distance)]
+          # Moving from the center to a corner of the cube brings an entry closer, compared with
+          # the center's best entry, by at most the cube size times their difference in each channel.
+          cubes[cube] = entries.select.with_index do |(entry_red, entry_green, entry_blue), index|
+            distances[index] - best_distance <= size * ((entry_red - best_red).abs + (entry_green - best_green).abs + (entry_blue - best_blue).abs)
+          end
         end
       end
       Hash.new do |cache, color|

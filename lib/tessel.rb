@@ -778,6 +778,7 @@ module Tessel
 
       def rgba_row(row, width, bit_depth, color_type, pixels, transparency)
         return row if color_type == 6 && bit_depth == 8
+        return Pixels.rgba_from_rgb(row) if color_type == 2 && bit_depth == 8 && !transparency
         return Pixels.samples(row, width, bit_depth).map! { |sample| pixels[sample] || raise(DecodeError, "PNG palette index out of range") }.pack("L*") if pixels
 
         samples = Pixels.samples(row, width, bit_depth)

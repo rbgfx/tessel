@@ -344,6 +344,7 @@ RSpec.describe Tessel do
 
     expect(png.call(3, 1, 2, 0, [0, 0b00_01_11_00], { "tRNS" => [1].pack("n") })).to eq([[0, 0, 0, 255], [85, 85, 85, 0], [255, 255, 255, 255]])
     expect(png.call(2, 1, 4, 3, [0, 0x10], { "PLTE" => [1, 2, 3, 4, 5, 6].pack("C*"), "tRNS" => [9].pack("C") })).to eq([[4, 5, 6, 255], [1, 2, 3, 9]])
+    expect(png.call(2, 1, 8, 2, [0, 1, 2, 3, 4, 5, 6], { "tRNS" => [4, 5, 6].pack("n3") })).to eq([[1, 2, 3, 255], [4, 5, 6, 0]])
     expect(png.call(1, 1, 16, 2, [0, 0x80, 0, 0, 1, 0xff, 0xff], { "tRNS" => [0x8000, 1, 0xffff].pack("n3") })).to eq([[128, 0, 255, 0]])
     expect(png.call(1, 1, 16, 4, [0, 0x80, 0, 0x40, 0])).to eq([[128, 128, 128, 64]])
     # Adam7 on 2x2: pass 1 holds (0, 0), pass 6 holds (1, 0), and pass 7 holds row 1.
