@@ -8,6 +8,7 @@
 - Fix wrong colors when translucent pixels are blended onto a translucent surface.
 - Accept packed colors whose red channel is 35, the byte of a hash sign.
 - Reject metadata that would make a written PNG unreadable: empty keys, keys with NUL, and invalid text.
+- Read compressed PNG `zTXt` metadata, which was ignored.
 
 ## [0.2.1] - 2026-09-26
 

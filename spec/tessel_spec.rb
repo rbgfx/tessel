@@ -71,6 +71,21 @@ RSpec.describe Tessel do
     expect(Tessel.decode(valid + image_data).metadata["Title"]).to eq("café")
   end
 
+  it "reads compressed zTXt metadata within the metadata limit" do
+    png = Tessel::PNG.encode(Tessel::Image.new(1, 1))
+    with_text = lambda do |data|
+      output = png.byteslice(0, 33).dup
+      Tessel::PNG::Chunk.write(output, "zTXt", data)
+      output << png.byteslice(33..)
+    end
+
+    comment = with_text.call("Comment\0\0".b + Zlib::Deflate.deflate("Z\xFCrich".b))
+    expect(Tessel.decode(comment).metadata).to eq("Comment" => "Zürich")
+    expect { Tessel.decode(comment, max_metadata_bytes: 10) }.to raise_error(Tessel::LimitError)
+    expect { Tessel.decode(with_text.call("Comment\0\1xx")) }.to raise_error(Tessel::DecodeError)
+    expect { Tessel.decode(with_text.call("Comment\0")) }.to raise_error(Tessel::DecodeError)
+  end
+
   it "rejects misplaced and duplicate PNG palette or transparency chunks" do
     rgb = Tessel::PNG.encode(Tessel::Image.new(1, 1), color_type: :rgb)
     header = rgb.byteslice(0, 33)

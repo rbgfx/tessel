@@ -704,9 +704,14 @@ module Tessel
       def parse_metadata(chunks, remaining)
         chunks.each_with_object({}) do |(type, data), metadata|
           case type
-          when "tEXt"
+          when "tEXt", "zTXt"
             key, value = data.split("\0", 2)
-            raise DecodeError, "invalid PNG tEXt chunk" unless key && !key.empty? && value
+            raise DecodeError, "invalid PNG #{type} chunk" unless key && !key.empty? && value
+            raise LimitError, "PNG metadata exceeds limit" if key.bytesize > remaining
+            if type == "zTXt"
+              raise DecodeError, "invalid PNG zTXt compression" unless value.getbyte(0) == 0
+              value = inflate_metadata(value.byteslice(1..), remaining - key.bytesize)
+            end
             raise LimitError, "PNG metadata exceeds limit" if key.bytesize + value.bytesize > remaining
             remaining -= key.bytesize + value.bytesize
             metadata[key.force_encoding("ISO-8859-1").encode("UTF-8")] = value.force_encoding("ISO-8859-1").encode("UTF-8")
