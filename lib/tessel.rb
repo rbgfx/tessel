@@ -435,18 +435,18 @@ module Tessel
         raise TypeError, "image must be a Tessel::Image" unless image.is_a?(Image)
         raise ArgumentError, "PNG dimensions must be positive" unless image.width.positive? && image.height.positive?
         type = { grayscale: 0, gray: 0, rgb: 2, palette: 3, gray_alpha: 4, rgba: 6 }.fetch(color_type.to_sym) { raise UnsupportedError, "unsupported PNG color type" }
-        raise UnsupportedError, "palette PNG output needs an explicit palette" if type == 3
-
         kinds = FILTERS.fetch(filter.to_sym) { raise ArgumentError, "unknown PNG filter: #{filter}" }
         raw = "".b
         previous = nil
         data = image.instance_variable_get(:@data)
-        channels = { 0 => 1, 2 => 3, 4 => 2, 6 => 4 }.fetch(type)
+        channels = { 0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4 }.fetch(type)
+        colors, bit_depth, indexed_rows = index_colors(image) if type == 3
         (0...image.height).each do |y|
           rgba = data.byteslice(y * image.width * 4, image.width * 4)
           row = case type
           when 0 then rgba.bytes.each_slice(4).map { |r, g, b, _a| (0.299 * r + 0.587 * g + 0.114 * b).round }.pack("C*")
           when 2 then rgba.unpack("a3x" * image.width).join
+          when 3 then indexed_rows[y]
           when 4 then rgba.bytes.each_slice(4).flat_map { |r, g, b, a| [(0.299 * r + 0.587 * g + 0.114 * b).round, a] }.pack("C*")
           else rgba
           end
@@ -458,12 +458,39 @@ module Tessel
         end
 
         output = SIGNATURE.dup
-        Chunk.write(output, "IHDR", [image.width, image.height, 8, type, 0, 0, 0].pack("N2C5"))
+        Chunk.write(output, "IHDR", [image.width, image.height, bit_depth || 8, type, 0, 0, 0].pack("N2C5"))
         write_metadata(output, metadata)
+        write_palette(output, colors) if colors
         Chunk.write(output, "IDAT", Zlib::Deflate.deflate(raw, level))
         Chunk.write(output, "IEND", "")
         output
       end
+
+      def index_colors(image)
+        pixels = image.bytes.unpack("N*")
+        # tRNS holds alpha for the first entries only, so translucent colors lead.
+        colors = pixels.uniq.partition { |pixel| pixel & 255 < 255 }.flatten
+        raise UnsupportedError, "palette PNG output supports at most 256 colors; use Tessel::Quantize.remap first" if colors.length > 256
+
+        bit_depth = [1, 2, 4, 8].find { |bits| colors.length <= 1 << bits }
+        per_byte = 8 / bit_depth
+        positions = colors.each_with_index.to_h
+        rows = pixels.each_slice(image.width).map do |row|
+          row.each_slice(per_byte).map do |group|
+            byte = group.reduce(0) { |bits, pixel| (bits << bit_depth) | positions[pixel] }
+            byte << (per_byte - group.length) * bit_depth
+          end.pack("C*")
+        end
+        [colors, bit_depth, rows]
+      end
+      private_class_method :index_colors
+
+      def write_palette(output, colors)
+        Chunk.write(output, "PLTE", colors.flat_map { |color| [color >> 24, (color >> 16) & 255, (color >> 8) & 255] }.pack("C*"))
+        alphas = colors.map { |color| color & 255 }.take_while { |alpha| alpha < 255 }
+        Chunk.write(output, "tRNS", alphas.pack("C*")) unless alphas.empty?
+      end
+      private_class_method :write_palette
 
       def write_metadata(output, metadata)
         metadata.each do |key, value|

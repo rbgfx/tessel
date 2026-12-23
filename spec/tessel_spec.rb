@@ -295,6 +295,34 @@ RSpec.describe Tessel do
     end
   end
 
+  it "writes palette PNGs that keep every color and alpha value" do
+    { 2 => 1, 4 => 2, 5 => 4, 16 => 4, 17 => 8, 256 => 8 }.each do |count, bit_depth|
+      pixels = Array.new(259) { |i| [i % count, 255 - i % count, 7, i % count < 3 ? i % count * 100 : 255] }
+      image = Tessel::Image.from_rgba(37, 7, pixels.flatten.pack("C*"), metadata: { "note" => "kept" })
+      png = Tessel::PNG.encode(image, color_type: :palette, filter: :sub)
+
+      expect(png.byteslice(24, 2).bytes).to eq([bit_depth, 3])
+      expect(Tessel.decode(png).bytes).to eq(image.bytes)
+      expect(Tessel.decode(png).metadata).to eq("note" => "kept")
+    end
+  end
+
+  it "refuses palette PNG output for more than 256 colors" do
+    image = Tessel::Image.from_rgba(257, 1, Array.new(257) { |i| [i % 256, i / 256, 0, 255] }.flatten.pack("C*"))
+    expect { Tessel::PNG.encode(image, color_type: :palette) }.to raise_error(Tessel::UnsupportedError, /256 colors/)
+
+    reduced = Tessel::Quantize.remap(image, colors: 16)
+    expect(Tessel.decode(Tessel::PNG.encode(reduced, color_type: :palette)).bytes).to eq(reduced.bytes)
+  end
+
+  it "remaps an image to palette colors and keeps its alpha" do
+    image = Tessel::Image.from_rgba(3, 1, [250, 9, 9, 255, 9, 9, 240, 90, 200, 200, 200, 0].pack("C*"), metadata: { "a" => "b" })
+    remapped = Tessel::Quantize.remap(image, palette: [[255, 0, 0], [0, 0, 255]])
+
+    expect((0..2).map { |x| remapped[x, 0] }).to eq([[255, 0, 0, 255], [0, 0, 255, 90], [0, 0, 0, 0]])
+    expect(remapped.metadata).to eq("a" => "b")
+  end
+
   it "provides the fixed 256-color and web-safe palettes" do
     expect(Tessel::Quantize.fixed_palette.length).to eq(256)
     expect(Tessel::Quantize.web_safe_palette.length).to eq(216)

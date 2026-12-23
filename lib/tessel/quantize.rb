@@ -71,6 +71,16 @@ module Tessel
       [indices.pack("C*"), palette]
     end
 
+    def remap(image, **options)
+      indices, palette = quantize(image, **options)
+      colors = palette.map { |red, green, blue| (red << 24) | (green << 16) | (blue << 8) }
+      pixels = image.bytes.unpack("N*").each_with_index.map do |pixel, index|
+        alpha = pixel & 255
+        alpha.zero? ? 0 : colors[indices.getbyte(index)] | alpha
+      end
+      Image.from_rgba(image.width, image.height, pixels.pack("N*"), metadata: image.metadata)
+    end
+
     # Walks the palette outward from the closest green level, so most entries are
     # never measured. Ties go to the lowest palette index.
     def nearest_index(palette)

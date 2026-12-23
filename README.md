@@ -80,8 +80,19 @@ image or an array of images and builds a deterministic median-cut RGB palette.
 `Quantize.quantize(image, palette:, dither:)` returns a binary string with one
 palette index per pixel and the palette used. Supported dithering modes are
 `:none`, `:ordered`, and `:floyd_steinberg`. Transparent pixels do not affect
-palette generation. `fixed_palette` returns the 6×6×6 color cube plus 40 gray
+palette generation. `Quantize.remap` takes the same options and returns an image
+that uses only the palette colors and keeps its alpha. `fixed_palette` returns the 6×6×6 color cube plus 40 gray
 levels; `web_safe_palette` returns the 216 web-safe colors.
+
+Save an image of up to 256 colors as an indexed PNG with `color_type: :palette`.
+No color or alpha value is lost, and the file is usually much smaller. Reduce
+larger images first. Each distinct pair of color and alpha counts as one color,
+so leave room for transparent pixels:
+
+~~~ruby
+Tessel::Quantize.remap(image, colors: 255, dither: :floyd_steinberg)
+  .write("small.png", color_type: :palette)
+~~~
 
 ## Development
 
