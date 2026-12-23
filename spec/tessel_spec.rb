@@ -72,6 +72,20 @@ RSpec.describe Tessel do
     expect { Tessel.decode(bitfields.call(40, [0x3ff00000, 0xffc00, 0x3ff], "\0\0\0\0".b)) }.to raise_error(Tessel::UnsupportedError)
   end
 
+  it "reads 32-bit BMP files with an unused fourth byte as opaque" do
+    unused = Tessel::Image.from_rgba(2, 1, [200, 100, 50, 0, 0, 0, 0, 0].pack("C*"))
+    expect(Tessel.decode(Tessel::BMP.encode(unused)).bytes.bytes).to eq([200, 100, 50, 255, 0, 0, 0, 255])
+
+    clear = Tessel::Image.new(2, 1)
+    expect(Tessel.decode(Tessel::BMP.encode(clear)).bytes).to eq(clear.bytes)
+  end
+
+  it "reads 24-bit BMP files with row padding" do
+    header = "BM".b + [70, 0, 0, 54].pack("L<S<S<L<") + [40, 2, 2, 1, 24, 0, 16, 0, 0, 0, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
+    rows = [7, 8, 9, 10, 11, 12, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0].pack("C*")
+    expect(Tessel.decode(header + rows).bytes.bytes).to eq([3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255])
+  end
+
   it "reads 1, 4, and 8-bit palette BMP files" do
     indexed = lambda do |depth, palette, rows, colors_used: palette.length, compression: 0|
       offset = 54 + palette.length * 4

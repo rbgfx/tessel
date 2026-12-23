@@ -930,21 +930,24 @@ module Tessel
       shifts = mask_shifts(bytes, header_size) if compression == 3
       palette = palette(bytes, header_size, depth, offset) if depth <= 8
       output = "".b
+      used_bits = 0
       height.times do |row|
         source_y = top_down ? row : height - row - 1
         data = bytes.byteslice(offset + source_y * row_size, (width * depth + 7) / 8)
-        if palette
-          colors = Pixels.samples(data, width, depth).map { |index| palette[index] || raise(DecodeError, "BMP palette index out of range") }
-          output << colors.pack("L*")
-          next
-        end
-        rgba = if shifts
-          data.unpack("L<*").flat_map { |pixel| shifts.map { |shift| shift ? (pixel >> shift) & 255 : 255 } }
+        output << if palette
+          Pixels.samples(data, width, depth).map { |index| palette[index] || raise(DecodeError, "BMP palette index out of range") }.pack("L*")
+        elsif shifts
+          data.unpack("L<*").flat_map { |pixel| shifts.map { |shift| shift ? (pixel >> shift) & 255 : 255 } }.pack("C*")
+        elsif depth == 24
+          data.reverse.unpack("a3" * width).reverse.join("\xFF".b) << 255
         else
-          data.bytes.each_slice(depth / 8).flat_map { |b, g, r, a| [r, g, b, a || 255] }
+          pixels = data.unpack("L<*")
+          used_bits = pixels.reduce(used_bits, :|)
+          pixels.map { |pixel| ((pixel << 8) & 0xffffff00) | (pixel >> 24) }.pack("N*")
         end
-        output << rgba.pack("C*")
       end
+      # Without color masks the fourth byte is often unused and left at zero.
+      output = output.unpack("N*").map { |pixel| pixel | 255 }.pack("N*") if used_bits.between?(1, 0xffffff)
       Image.from_rgba(width, height, output)
     rescue StandardError => e
       raise e if e.is_a?(Tessel::Error) || e.is_a?(ArgumentError)
