@@ -81,39 +81,28 @@ module Tessel
       Image.from_rgba(image.width, image.height, pixels.pack("N*"), metadata: image.metadata)
     end
 
-    # Walks the palette outward from the closest green level, so most entries are
-    # never measured. Ties go to the lowest palette index.
+    # Colors in the same 16x16x16 cell share a short list of palette entries that can be closest.
+    # Ties go to the lowest palette index.
     def nearest_index(palette)
-      reds, greens, blues = palette.transpose
-      order = palette.each_index.sort_by { |index| [greens[index], index] }
-      levels = order.map { |index| greens[index] }
+      entries = palette.each_with_index.map { |color, index| [*color, index] }
+      candidates = Hash.new do |cells, cell|
+        red = (cell >> 16) + 8
+        green = ((cell >> 8) & 255) + 8
+        blue = (cell & 255) + 8
+        distances = palette.map { |entry| (entry[0] - red)**2 + (entry[1] - green)**2 + (entry[2] - blue)**2 }
+        # A color is less than 14 away from the center, so its closest entry is at most 28 further than the center's.
+        limit = (Math.sqrt(distances.min) + 28)**2
+        cells[cell] = entries.select.with_index { |_, index| distances[index] <= limit }
+      end
       Hash.new do |cache, color|
         red = color >> 16
         green = (color >> 8) & 255
         blue = color & 255
-        above = levels.bsearch_index { |level| level >= green } || levels.length
-        below = above - 1
         best = nil
         best_distance = 3 * 256 * 256
-        while above < levels.length || below >= 0
-          distance_above = above < levels.length ? levels[above] - green : 256
-          distance_below = below >= 0 ? green - levels[below] : 256
-          if distance_above < distance_below
-            index = order[above]
-            distance = distance_above * distance_above
-            above += 1
-          else
-            index = order[below]
-            distance = distance_below * distance_below
-            below -= 1
-          end
-          break if distance > best_distance
-
-          difference = red - reds[index]
-          distance += difference * difference
-          difference = blue - blues[index]
-          distance += difference * difference
-          if distance < best_distance || (distance == best_distance && index < best)
+        candidates[color & 0xf0f0f0].each do |entry_red, entry_green, entry_blue, index|
+          distance = (entry_red -= red) * entry_red + (entry_green -= green) * entry_green + (entry_blue -= blue) * entry_blue
+          if distance < best_distance
             best = index
             best_distance = distance
           end
