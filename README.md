@@ -108,6 +108,28 @@ Tessel::Quantize.remap(image, colors: 255, dither: :floyd_steinberg)
   .write("small.png", color_type: :palette)
 ~~~
 
+`remap` keeps every alpha level, so an image with soft shadows can still have too
+many pairs. Put it on a background first:
+
+~~~ruby
+page = Tessel::Image.new(image.width, image.height, fill: "#ffffff")
+page.blit(image, 0, 0)
+Tessel::Quantize.remap(page).write("flat.png", color_type: :palette)
+~~~
+
+### Limits for untrusted files
+
+`Tessel.read` and `Tessel.decode` raise `Tessel::DecodeError` for broken files,
+`Tessel::UnsupportedError` for other formats, and `Tessel::LimitError` for files
+that are too large. All three are kinds of `ArgumentError`. Lower `max_pixels:`
+for uploads. PNG text of more than 1 MiB, which some editors write, needs a
+larger `max_metadata_bytes:`:
+
+~~~ruby
+upload = Tessel.read("small.png", max_pixels: 4_000_000)
+photo = Tessel.read("out.png", max_metadata_bytes: 16 * 1024 * 1024)
+~~~
+
 ## Development
 
 ~~~sh

@@ -19,6 +19,8 @@
 - Read uncompressed BMP files with 1, 4, or 8-bit palettes.
 - Read 16-bit and run-length encoded BMP files.
 - Read 32-bit BMP files with color masks, such as those written by ImageMagick and macOS.
+- Show only the class and size in `Image#inspect`. It printed every pixel, which flooded `p` and test failures.
+- Name `max_metadata_bytes:` when the text of a PNG file exceeds the limit, and count the colors when an image has too many for a palette PNG.
 - Add `Image#flip_horizontal`, and `Image#rotate` for quarter turns.
 
 ## [0.2.1] - 2026-09-26

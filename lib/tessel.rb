@@ -118,6 +118,11 @@ module Tessel
 
     alias to_rgba_bytes bytes
 
+    # The default output would hold every pixel.
+    def inspect
+      "#<#{self.class} #{@width}x#{@height}>"
+    end
+
     def [](x, y)
       x = Integer(x)
       y = Integer(y)
@@ -548,7 +553,10 @@ module Tessel
         pixels = image.bytes.unpack("N*")
         # tRNS holds alpha for the first entries only, so translucent colors lead.
         colors = pixels.uniq.partition { |pixel| pixel & 255 < 255 }.flatten
-        raise UnsupportedError, "palette PNG output supports at most 256 colors; use Tessel::Quantize.remap first" if colors.length > 256
+        if colors.length > 256
+          raise UnsupportedError, "palette PNG output supports at most 256 colors, but the image has #{colors.length} pairs of color and alpha; " \
+            "use Tessel::Quantize.remap, and blit a translucent image onto an opaque one first"
+        end
 
         bit_depth = [1, 2, 4, 8].find { |bits| colors.length <= 1 << bits }
         per_byte = 8 / bit_depth
@@ -603,6 +611,8 @@ module Tessel
 
       ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]].freeze
       MAX_METADATA_BYTES = 1_048_576
+      METADATA_LIMIT_MESSAGE = "PNG metadata exceeds limit; pass a larger max_metadata_bytes to read it"
+      private_constant :METADATA_LIMIT_MESSAGE
 
       def decode(bytes, max_pixels: 16384 * 16384, max_metadata_bytes: MAX_METADATA_BYTES, verify_crc: true)
         bytes = String(bytes).b
@@ -804,12 +814,12 @@ module Tessel
           when "tEXt", "zTXt"
             key, value = data.split("\0", 2)
             raise DecodeError, "invalid PNG #{type} chunk" unless key && !key.empty? && value
-            raise LimitError, "PNG metadata exceeds limit" if key.bytesize > remaining
+            raise LimitError, METADATA_LIMIT_MESSAGE if key.bytesize > remaining
             if type == "zTXt"
               raise DecodeError, "invalid PNG zTXt compression" unless value.getbyte(0) == 0
               value = inflate_metadata(value.byteslice(1..), remaining - key.bytesize)
             end
-            raise LimitError, "PNG metadata exceeds limit" if key.bytesize + value.bytesize > remaining
+            raise LimitError, METADATA_LIMIT_MESSAGE if key.bytesize + value.bytesize > remaining
             remaining -= key.bytesize + value.bytesize
             metadata[key.force_encoding("ISO-8859-1").encode("UTF-8")] = value.force_encoding("ISO-8859-1").encode("UTF-8")
           when "iTXt"
@@ -822,9 +832,9 @@ module Tessel
             translated_end = text.index("\0", language_end + 1) if language_end
             raise DecodeError, "invalid PNG iTXt chunk" unless translated_end
             value = text.byteslice(translated_end + 1..)
-            raise LimitError, "PNG metadata exceeds limit" if key.bytesize > remaining
+            raise LimitError, METADATA_LIMIT_MESSAGE if key.bytesize > remaining
             value = inflate_metadata(value, remaining - key.bytesize) if compressed == 1
-            raise LimitError, "PNG metadata exceeds limit" if value.bytesize > remaining - key.bytesize
+            raise LimitError, METADATA_LIMIT_MESSAGE if value.bytesize > remaining - key.bytesize
             remaining -= key.bytesize + value.bytesize
             value.force_encoding("UTF-8")
             raise DecodeError, "invalid PNG iTXt text" unless value.valid_encoding?
@@ -840,7 +850,7 @@ module Tessel
         output = "".b
         inflater = Zlib::Inflate.new
         append = lambda do |part|
-          raise LimitError, "PNG metadata exceeds limit" if part.bytesize > limit - output.bytesize
+          raise LimitError, METADATA_LIMIT_MESSAGE if part.bytesize > limit - output.bytesize
           output << part
         end
         begin

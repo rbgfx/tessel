@@ -15,6 +15,10 @@ RSpec.describe Tessel do
     expect(decoded.bytes).to eq(image.bytes)
   end
 
+  it "describes an image without its pixels" do
+    expect(Tessel::Image.new(320, 180).inspect).to eq("#<Tessel::Image 320x180>")
+  end
+
   it "clips spans and alpha blends" do
     image = Tessel::Image.new(3, 2, fill: "#000000")
     image.hspan(-1, 1, 0, [255, 0, 0, 255])
@@ -178,7 +182,7 @@ RSpec.describe Tessel do
 
     comment = with_text.call("Comment\0\0".b + Zlib::Deflate.deflate("Z\xFCrich".b))
     expect(Tessel.decode(comment).metadata).to eq("Comment" => "Zürich")
-    expect { Tessel.decode(comment, max_metadata_bytes: 10) }.to raise_error(Tessel::LimitError)
+    expect { Tessel.decode(comment, max_metadata_bytes: 10) }.to raise_error(Tessel::LimitError, /max_metadata_bytes/)
     expect { Tessel.decode(with_text.call("Comment\0\1xx")) }.to raise_error(Tessel::DecodeError)
     expect { Tessel.decode(with_text.call("Comment\0")) }.to raise_error(Tessel::DecodeError)
   end
@@ -448,7 +452,7 @@ RSpec.describe Tessel do
 
   it "refuses palette PNG output for more than 256 colors" do
     image = Tessel::Image.from_rgba(257, 1, Array.new(257) { |i| [i % 256, i / 256, 0, 255] }.flatten.pack("C*"))
-    expect { Tessel::PNG.encode(image, color_type: :palette) }.to raise_error(Tessel::UnsupportedError, /256 colors/)
+    expect { Tessel::PNG.encode(image, color_type: :palette) }.to raise_error(Tessel::UnsupportedError, /256 colors.* 257 pairs/)
 
     reduced = Tessel::Quantize.remap(image, colors: 16)
     expect(Tessel.decode(Tessel::PNG.encode(reduced, color_type: :palette)).bytes).to eq(reduced.bytes)
