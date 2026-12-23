@@ -129,6 +129,24 @@ RSpec.describe Tessel do
     expect((0..2).map { |y| column[0, y][0] }).to eq([1, 1, 2])
   end
 
+  it "clips masks and scales their coverage by the color alpha" do
+    mask = Struct.new(:width, :height, :bytes).new(3, 2, [255, 128, 0, 0, 255, 255].pack("C*"))
+    target = Tessel::Image.new(2, 2, fill: "#000000")
+    target.blit_mask(mask, -1, 0, [200, 100, 50, 128])
+
+    expect([target[0, 0], target[1, 0]]).to eq([[50, 25, 12, 255], [0, 0, 0, 255]])
+    expect([target[0, 1], target[1, 1]]).to eq([[100, 50, 25, 255], [100, 50, 25, 255]])
+  end
+
+  it "scales to the nearest source pixel in both directions" do
+    image = Tessel::Image.from_rgba(3, 2, Array.new(6) { |i| [i, 0, 0, 255] }.flatten.pack("C*"), metadata: { "a" => "b" })
+    red = ->(scaled) { scaled.bytes.unpack("C*").each_slice(4).map(&:first) }
+
+    expect(red.call(image.scale_nearest(6, 3))).to eq([0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5])
+    expect(red.call(image.scale_nearest(2, 1))).to eq([0, 1])
+    expect(image.scale_nearest(1, 1).metadata).to eq("a" => "b")
+  end
+
   it "round trips pixels through every PNG filter and color type" do
     opaque = Tessel::Image.from_rgba(5, 4, Array.new(20) { |i| [i * 37 % 256, i * 91 % 256, i * 13 % 256, 255] }.flatten.pack("C*"))
     translucent = Tessel::Image.from_rgba(5, 4, Array.new(20) { |i| [i * 37 % 256, i * 91 % 256, i * 13 % 256, i * 12] }.flatten.pack("C*"))

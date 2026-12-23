@@ -147,7 +147,8 @@ module Tessel
         row = packed * (x1 - x0)
         (y0...y1).each { |row_y| @data[((row_y * @width + x0) * 4), row.bytesize] = row }
       elsif packed.getbyte(3).positive?
-        (y0...y1).each { |row_y| (x0...x1).each { |pixel_x| blend_pixel(pixel_x, row_y, packed) } }
+        row = packed * (x1 - x0)
+        (y0...y1).each { |row_y| blend_span((row_y * @width + x0) * 4, row) }
       end
       self
     end
@@ -184,14 +185,9 @@ module Tessel
         count = [count, @width - target_x, source.width - source_x].min
         next if count <= 0
 
-        if blend == :copy
-          @data[((target_y * @width + target_x) * 4), count * 4] = source.instance_variable_get(:@data).byteslice((source_y * source.width + source_x) * 4, count * 4)
-        else
-          (0...count).each do |offset|
-            source_pixel = source.instance_variable_get(:@data).byteslice((source_y * source.width + source_x + offset) * 4, 4)
-            blend_pixel(target_x + offset, target_y, source_pixel)
-          end
-        end
+        span = source.instance_variable_get(:@data).byteslice((source_y * source.width + source_x) * 4, count * 4)
+        target = (target_y * @width + target_x) * 4
+        blend == :copy ? @data[target, span.bytesize] = span : blend_span(target, span)
       end
       self
     end
@@ -200,17 +196,18 @@ module Tessel
       raise FrozenError, "can't modify frozen image" if frozen?
       raise TypeError, "mask must respond to width, height and bytes" unless mask.respond_to?(:width) && mask.respond_to?(:height) && mask.respond_to?(:bytes)
 
-      packed = Color.pack(color)
-      mask.bytes.bytes.each_with_index do |coverage, index|
+      red, green, blue, alpha = Color.pack(color).bytes
+      dx, dy = Integer(dx), Integer(dy)
+      width = mask.width
+      pixels = []
+      mask.bytes.each_byte.with_index do |coverage, index|
         next if coverage.zero?
 
-        x = Integer(dx) + index % mask.width
-        y = Integer(dy) + index / mask.width
-        next unless x.between?(0, @width - 1) && y.between?(0, @height - 1)
+        x = dx + index % width
+        y = dy + index / width
+        next if x.negative? || x >= @width || y.negative? || y >= @height
 
-        source = packed.dup
-        source.setbyte(3, packed.getbyte(3) * coverage / 255)
-        blend_pixel(x, y, source)
+        blend_span((y * @width + x) * 4, pixels[coverage] ||= [red, green, blue, alpha * coverage / 255].pack("C4"))
       end
       self
     end
@@ -233,21 +230,19 @@ module Tessel
       width, height = Integer(width), Integer(height)
       raise ArgumentError, "dimensions must be non-negative" if width.negative? || height.negative?
 
-      result = Image.new(width, height, metadata: @metadata)
-      return result if width.zero? || height.zero? || @width.zero? || @height.zero?
+      return Image.new(width, height, metadata: @metadata) if width.zero? || height.zero? || @width.zero? || @height.zero?
 
-      (0...height).each do |y|
-        source_y = y * @height / height
-        (0...width).each do |x|
-          source_x = x * @width / width
-          result.instance_variable_get(:@data)[(y * width + x) * 4, 4] = @data.byteslice((source_y * @width + source_x) * 4, 4)
-        end
+      columns = Array.new(width) { |x| x * @width / width }
+      rows = (0...height).group_by { |y| y * @height / height }.map do |source_y, repeats|
+        pixels = @data.byteslice(source_y * @width * 4, @width * 4).unpack("L*")
+        columns.map { |source_x| pixels[source_x] }.pack("L*") * repeats.length
       end
-      result
+      Image.from_rgba(width, height, rows.join, metadata: @metadata)
     end
 
     def to_rgb_bytes
-      @data.unpack("C*").each_slice(4).flat_map { |r, g, b, _a| [r, g, b] }.pack("C*").b
+      template = "a3x" * @width
+      Array.new(@height) { |y| @data.byteslice(y * @width * 4, @width * 4).unpack(template).join }.join.b
     end
 
     def write(path, **options)
@@ -269,26 +264,30 @@ module Tessel
 
     private
 
-    def blend_pixel(x, y, source)
-      source_alpha = source.getbyte(3)
-      return if source_alpha.zero?
-      offset = (y * @width + x) * 4
-      if source_alpha == 255
-        @data[offset, 4] = source
-        return
+    def blend_span(target, source)
+      size = source.bytesize
+      index = 0
+      while index < size
+        source_alpha = source.getbyte(index + 3)
+        if source_alpha == 255
+          start = index
+          index += 4
+          index += 4 while index < size && source.getbyte(index + 3) == 255
+          @data[target + start, index - start] = source.byteslice(start, index - start)
+          next
+        end
+        if source_alpha.positive?
+          offset = target + index
+          destination_alpha = @data.getbyte(offset + 3)
+          inverse = 255 - source_alpha
+          output_alpha = source_alpha + destination_alpha * inverse / 255
+          @data.setbyte(offset, (source.getbyte(index) * source_alpha + @data.getbyte(offset) * destination_alpha * inverse / 255) / output_alpha)
+          @data.setbyte(offset + 1, (source.getbyte(index + 1) * source_alpha + @data.getbyte(offset + 1) * destination_alpha * inverse / 255) / output_alpha)
+          @data.setbyte(offset + 2, (source.getbyte(index + 2) * source_alpha + @data.getbyte(offset + 2) * destination_alpha * inverse / 255) / output_alpha)
+          @data.setbyte(offset + 3, output_alpha)
+        end
+        index += 4
       end
-
-      destination_alpha = @data.getbyte(offset + 3)
-      output_alpha = source_alpha + destination_alpha * (255 - source_alpha) / 255
-      if output_alpha.zero?
-        @data[offset, 4] = "\0\0\0\0".b
-        return
-      end
-      3.times do |channel|
-        value = (source.getbyte(channel) * source_alpha + @data.getbyte(offset + channel) * destination_alpha * (255 - source_alpha) / 255) / output_alpha
-        @data.setbyte(offset + channel, value)
-      end
-      @data.setbyte(offset + 3, output_alpha)
     end
   end
 
@@ -805,8 +804,7 @@ module Tessel
       if max != 255
         values.map! { |value| (value * 255.0 / max).round }
       end
-      rgba = values.each_slice(3).flat_map { |r, g, b| [r, g, b, 255] }.pack("C*")
-      Image.from_rgba(width, height, rgba)
+      Image.from_rgba(width, height, Pixels.rgba_from_rgb(values.pack("C*")))
     rescue StandardError => e
       raise e if e.is_a?(DecodeError) || e.is_a?(LimitError)
       raise DecodeError, "invalid PPM: #{e.message}"
@@ -822,7 +820,7 @@ module Tessel
       header = "BM".b + [54 + pixel_size, 0, 0, 54].pack("L<S<S<L<")
       info = [40, image.width, image.height, 1, 32, 0, pixel_size, 2835, 2835, 0, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
       pixels = (image.height - 1).downto(0).map do |y|
-        image.instance_variable_get(:@data).byteslice(y * image.width * 4, image.width * 4).bytes.each_slice(4).map { |r, g, b, a| [b, g, r, a] }.flatten.pack("C*")
+        image.instance_variable_get(:@data).byteslice(y * image.width * 4, image.width * 4).bytes.each_slice(4).flat_map { |r, g, b, a| [b, g, r, a] }.pack("C*")
       end.join
       header + info + pixels
     end
@@ -844,7 +842,7 @@ module Tessel
       height.times do |row|
         source_y = top_down ? row : height - row - 1
         data = bytes.byteslice(offset + source_y * row_size, width * depth / 8)
-        data.bytes.each_slice(depth / 8) { |b, g, r, a| output << [r, g, b, depth == 32 ? a : 255].pack("C4") }
+        output << data.bytes.each_slice(depth / 8).flat_map { |b, g, r, a| [r, g, b, a || 255] }.pack("C*")
       end
       Image.from_rgba(width, height, output)
     rescue StandardError => e
