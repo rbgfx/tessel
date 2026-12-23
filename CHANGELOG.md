@@ -16,6 +16,7 @@
 - Read compressed PNG `zTXt` metadata, which was ignored.
 - Read 32-bit BMP files whose fourth byte is unused as opaque instead of fully transparent.
 - Read uncompressed BMP files with 1, 4, or 8-bit palettes.
+- Read 16-bit and run-length encoded BMP files.
 - Read 32-bit BMP files with color masks, such as those written by ImageMagick and macOS.
 
 ## [0.2.1] - 2026-09-26

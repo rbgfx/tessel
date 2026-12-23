@@ -909,6 +909,11 @@ module Tessel
   end
 
   module BMP
+    # Compression 1 and 2 are run lengths, and 3 is color masks.
+    COMPRESSIONS = { 1 => [0], 4 => [0, 2], 8 => [0, 1], 16 => [0, 3], 24 => [0], 32 => [0, 3] }.freeze
+    RGB555 = [[10, 31], [5, 31], [0, 31], nil].freeze
+    private_constant :COMPRESSIONS, :RGB555
+
     module_function
 
     def encode(image)
@@ -928,15 +933,24 @@ module Tessel
       offset = bytes.byteslice(10, 4).unpack1("L<")
       header_size = bytes.byteslice(14, 4).unpack1("L<")
       width, height, planes, depth, compression = bytes.byteslice(18, 16).unpack("l<l<S<S<L<")
-      raise UnsupportedError, "unsupported BMP: #{depth} bits per pixel, compression #{compression}" unless header_size >= 40 && planes == 1 && [1, 4, 8, 24, 32].include?(depth) && (compression.zero? || (compression == 3 && depth == 32))
+      raise UnsupportedError, "unsupported BMP: #{depth} bits per pixel, compression #{compression}" unless header_size >= 40 && planes == 1 && COMPRESSIONS[depth]&.include?(compression)
       top_down = height.negative?
       height = height.abs
       raise DecodeError, "invalid BMP dimensions" unless width.positive? && height.positive?
       raise LimitError, "image exceeds pixel limit" if width * height > max_pixels
-      row_size = ((width * depth + 31) / 32) * 4
-      raise DecodeError, "truncated BMP pixel data" if offset < 54 || offset + row_size * height > bytes.bytesize
-      shifts = mask_shifts(bytes, header_size) if compression == 3
+      raise DecodeError, "truncated BMP pixel data" if offset < 54 || offset > bytes.bytesize
+      channels = compression == 3 ? mask_channels(bytes, header_size) : RGB555 if compression == 3 || depth == 16
       palette = palette(bytes, header_size, depth, offset) if depth <= 8
+      if [1, 2].include?(compression)
+        raise DecodeError, "compressed BMP must be stored bottom-up" if top_down
+        bytes = decode_rle(bytes.byteslice(offset..), width, height, depth)
+        depth = 8
+        offset = 0
+        row_size = width
+      else
+        row_size = ((width * depth + 31) / 32) * 4
+        raise DecodeError, "truncated BMP pixel data" if offset + row_size * height > bytes.bytesize
+      end
       output = "".b
       used_bits = 0
       height.times do |row|
@@ -944,8 +958,10 @@ module Tessel
         data = bytes.byteslice(offset + source_y * row_size, (width * depth + 7) / 8)
         output << if palette
           Pixels.samples(data, width, depth).map { |index| palette[index] || raise(DecodeError, "BMP palette index out of range") }.pack("L*")
-        elsif shifts
-          data.unpack("L<*").flat_map { |pixel| shifts.map { |shift| shift ? (pixel >> shift) & 255 : 255 } }.pack("C*")
+        elsif channels
+          data.unpack(depth == 16 ? "S<*" : "L<*").flat_map do |pixel|
+            channels.map { |shift, maximum| shift ? ((pixel >> shift & maximum) * 255 + maximum / 2) / maximum : 255 }
+          end.pack("C*")
         elsif depth == 24
           data.reverse.unpack("a3" * width).reverse.join("\xFF".b) << 255
         else
@@ -972,17 +988,63 @@ module Tessel
     end
     private_class_method :palette
 
-    # Returns the bit offset of each RGBA channel, with nil for a missing alpha channel.
-    def mask_shifts(bytes, header_size)
+    # Returns the bit offset and maximum of each RGBA channel, with nil for a missing alpha channel.
+    def mask_channels(bytes, header_size)
       masks = bytes.byteslice(54, header_size >= 56 ? 16 : 12).unpack("L<*")
       raise DecodeError, "truncated BMP color masks" if masks.length < 3
       masks[3] = 0 if masks.length == 3
       masks.each_with_index.map do |mask, channel|
         next if channel == 3 && mask.zero?
 
-        [0, 8, 16, 24].find { |shift| mask == 0xff << shift } || raise(UnsupportedError, "unsupported BMP color masks")
+        shift = (mask & -mask).bit_length - 1
+        maximum = mask >> shift unless mask.zero?
+        raise UnsupportedError, "unsupported BMP color masks" unless maximum && (maximum & (maximum + 1)).zero?
+
+        [shift, maximum]
       end
     end
-    private_class_method :mask_shifts
+    private_class_method :mask_channels
+
+    # Returns one palette index per byte. Pixels that the data skips keep index 0.
+    def decode_rle(data, width, height, depth)
+      rows = "\0".b * (width * height)
+      x = y = cursor = 0
+      while y < height
+        count, value = data.byteslice(cursor, 2).to_s.bytes
+        raise DecodeError, "truncated BMP pixel data" unless value
+        cursor += 2
+        if count.zero? && value < 3
+          case value
+          when 0
+            x = 0
+            y += 1
+          when 1 then break
+          when 2
+            right, up = data.byteslice(cursor, 2).bytes
+            raise DecodeError, "truncated BMP pixel data" unless up
+            cursor += 2
+            x += right
+            y += up
+          end
+          next
+        end
+
+        if count.zero?
+          count = value
+          size = (count * depth + 7) / 8
+          run = data.byteslice(cursor, size)
+          raise DecodeError, "truncated BMP pixel data" unless run.bytesize == size
+          run = Pixels.samples(run, count, 4).pack("C*") if depth == 4
+          cursor += size + size % 2
+        else
+          run = depth == 4 ? ([value >> 4, value & 15] * ((count + 1) / 2)).first(count).pack("C*") : value.chr * count
+        end
+        raise DecodeError, "BMP pixel run exceeds the row" if x + count > width
+        rows[y * width + x, count] = run
+        x += count
+      end
+      rows
+    end
+    private_class_method :decode_rle
   end
 end

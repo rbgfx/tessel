@@ -69,7 +69,9 @@ RSpec.describe Tessel do
     expect(Tessel.decode(bitfields.call(124, argb, "\x1e\x14\x0a\x80".b))[0, 0]).to eq([10, 20, 30, 128])
     expect(Tessel.decode(bitfields.call(40, argb.first(3), "\x1e\x14\x0a\x00".b))[0, 0]).to eq([10, 20, 30, 255])
     expect(Tessel.decode(bitfields.call(40, [0xff, 0xff00, 0xff0000], "\x1e\x14\x0a\x00".b))[0, 0]).to eq([30, 20, 10, 255])
-    expect { Tessel.decode(bitfields.call(40, [0x3ff00000, 0xffc00, 0x3ff], "\0\0\0\0".b)) }.to raise_error(Tessel::UnsupportedError)
+    ten_bits = [0x3ff00000, 0xffc00, 0x3ff]
+    expect(Tessel.decode(bitfields.call(40, ten_bits, [(1023 << 20) | (512 << 10)].pack("L<")))[0, 0]).to eq([255, 128, 0, 255])
+    expect { Tessel.decode(bitfields.call(40, [0xf0f, 0xf0, 0xf000], "\0\0\0\0".b)) }.to raise_error(Tessel::UnsupportedError)
   end
 
   it "reads 32-bit BMP files with an unused fourth byte as opaque" do
@@ -106,7 +108,44 @@ RSpec.describe Tessel do
 
     expect { Tessel.decode(indexed.call(8, palette, "\1\2\0\0\0\1\0\0".b)) }.to raise_error(Tessel::DecodeError, /palette/)
     expect { Tessel.decode(indexed.call(8, palette, "\0".b * 8, colors_used: 200)) }.to raise_error(Tessel::DecodeError, /palette/)
-    expect { Tessel.decode(indexed.call(8, palette, "\0".b * 8, compression: 1)) }.to raise_error(Tessel::UnsupportedError, /compression 1/)
+    expect { Tessel.decode(indexed.call(8, palette, "\0".b * 8, compression: 2)) }.to raise_error(Tessel::UnsupportedError, /compression 2/)
+  end
+
+  it "reads 16-bit BMP files" do
+    high_color = lambda do |compression, pixels, masks = []|
+      offset = 54 + masks.length * 4
+      info = [40, 3, 1, 1, 16, compression, 8, 0, 0, 0, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
+      "BM".b + [offset + 8, 0, 0, offset].pack("L<S<S<L<") + info + masks.pack("L<*") + pixels.pack("S<*")
+    end
+
+    rgb555 = Tessel.decode(high_color.call(0, [0x7c00, 0x03e0, 0x4210, 0]))
+    expect([rgb555[0, 0], rgb555[1, 0], rgb555[2, 0]]).to eq([[255, 0, 0, 255], [0, 255, 0, 255], [132, 132, 132, 255]])
+
+    rgb565 = Tessel.decode(high_color.call(3, [0xf800, 0x07e0, 0x8410, 0], [0xf800, 0x07e0, 0x1f]))
+    expect([rgb565[0, 0], rgb565[1, 0], rgb565[2, 0]]).to eq([[255, 0, 0, 255], [0, 255, 0, 255], [132, 130, 132, 255]])
+    expect { Tessel.decode(high_color.call(3, [0] * 4, [0xf0f0, 0x0f00, 0xf])) }.to raise_error(Tessel::UnsupportedError, /masks/)
+  end
+
+  it "reads run-length encoded BMP files" do
+    compressed = lambda do |depth, bytes, height: 3|
+      info = [40, 5, height, 1, depth, depth == 8 ? 1 : 2, bytes.length, 0, 0, 4, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
+      palette = Array.new(4) { |index| [index, index, index, 0] }.flatten.pack("C*")
+      "BM".b + [70 + bytes.length, 0, 0, 70].pack("L<S<S<L<") + info + palette + bytes.pack("C*")
+    end
+    indexes = ->(bmp) { Tessel.decode(bmp).bytes.unpack("Cx3" * 15).each_slice(5).to_a }
+
+    # A run and a literal, a jump to the right and up, then the end of the bitmap.
+    rle8 = [2, 1, 0, 3, 3, 2, 1, 0, 0, 0, 1, 3, 0, 2, 2, 1, 1, 2, 0, 1]
+    expect(indexes.call(compressed.call(8, rle8))).to eq([[0, 0, 0, 2, 0], [3, 0, 0, 0, 0], [1, 1, 3, 2, 1]])
+    # Runs of four-bit pixels alternate between two colors.
+    rle4 = [5, 0x12, 0, 0, 0, 5, 0x32, 0x10, 0x30, 0, 0, 0, 3, 0x33, 0, 0]
+    expect(indexes.call(compressed.call(4, rle4))).to eq([[3, 3, 3, 0, 0], [3, 2, 1, 0, 3], [1, 2, 1, 2, 1]])
+
+    expect { Tessel.decode(compressed.call(8, [6, 1, 0, 1])) }.to raise_error(Tessel::DecodeError, /run exceeds/)
+    [[], [5], [5, 1], [0, 5, 1], [0, 2, 1]].each do |bytes|
+      expect { Tessel.decode(compressed.call(8, bytes)) }.to raise_error(Tessel::DecodeError, /truncated/)
+    end
+    expect { Tessel.decode(compressed.call(8, rle8, height: -3)) }.to raise_error(Tessel::DecodeError, /bottom-up/)
   end
 
   it "rejects truncated PPM headers and invalid sample data" do

@@ -20,7 +20,7 @@ Tessel is the shared pixel layer for the rbgfx ecosystem. It reads and writes co
 - PNG decoding and encoding, including filters, Adam7 interlace, palettes, and
   text metadata.
 - PPM (P3/P6) input and output.
-- BMP input (1, 4, 8, 24, and 32-bit without compression, including color masks)
+- BMP input (1, 4, 8, 16, 24, and 32-bit, including run-length encoding and color masks)
   and 32-bit output.
 - Straight-alpha RGBA8 pixels with row-major, top-down storage.
 - Clipped rectangles, horizontal spans, alpha blits, masks, crop, and resize.
