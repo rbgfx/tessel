@@ -38,10 +38,16 @@ module Tessel
         end
       when Array
         raise TypeError, "color must contain 3 or 4 channels" unless [3, 4].include?(value.length)
-        raise TypeError, "color channels must be integers" unless value.all? { |channel| channel.is_a?(Integer) }
-        raise ArgumentError, "color channels must be between 0 and 255" unless value.all? { |channel| (0..255).cover?(channel) }
 
-        value
+        red, green, blue, alpha = value
+        alpha = 255 if value.length == 3
+        if Integer === red && Integer === green && Integer === blue && Integer === alpha &&
+            red >= 0 && red < 256 && green >= 0 && green < 256 && blue >= 0 && blue < 256 && alpha >= 0 && alpha < 256
+          return [red, green, blue, alpha].pack("C4").freeze
+        end
+        raise TypeError, "color channels must be integers" unless value.all? { |channel| channel.is_a?(Integer) }
+
+        raise ArgumentError, "color channels must be between 0 and 255"
       else
         if value.respond_to?(:to_bytes)
           Array(value.to_bytes)
@@ -881,6 +887,8 @@ module Tessel
         body = bytes.byteslice(cursor..)
         expected = width * height * 3 * (max < 256 ? 1 : 2)
         raise DecodeError, "invalid PPM pixel data length" unless body.bytesize == expected
+        return Image.from_rgba(width, height, Pixels.rgba_from_rgb(body)) if max == 255
+
         max < 256 ? body.bytes : body.unpack("n*")
       else
         cursor -= 1
@@ -909,7 +917,7 @@ module Tessel
       header = "BM".b + [54 + pixel_size, 0, 0, 54].pack("L<S<S<L<")
       info = [40, image.width, image.height, 1, 32, 0, pixel_size, 2835, 2835, 0, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
       pixels = (image.height - 1).downto(0).map do |y|
-        image.instance_variable_get(:@data).byteslice(y * image.width * 4, image.width * 4).bytes.each_slice(4).flat_map { |r, g, b, a| [b, g, r, a] }.pack("C*")
+        image.instance_variable_get(:@data).byteslice(y * image.width * 4, image.width * 4).unpack("N*").map { |pixel| (pixel >> 8) | ((pixel & 255) << 24) }.pack("L<*")
       end.join
       header + info + pixels
     end
