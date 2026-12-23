@@ -329,105 +329,148 @@ module Tessel
     module Filters
       module_function
 
-      # Both directions prepend bpp zero bytes, so the first pixel has neighbors too.
+      # Sub, up, and the encoder's average treat a whole row as one integer with
+      # eight bits per byte, so a few operations replace a loop over the bytes.
       def unfilter(type, row, previous, bpp)
         raise DecodeError, "unknown PNG filter: #{type}" unless type.between?(0, 4)
-        return row.b if type.zero?
+        return row.b if type.zero? || row.empty?
 
-        bytes = pad(row, bpp)
-        prior = previous ? pad(previous, bpp) : Array.new(bytes.length, 0)
-        size = bytes.length
-        index = bpp
         case type
         when 1
-          while index < size
-            bytes[index] = (bytes[index] + bytes[index - bpp]) & 255
-            index += 1
+          low, high = bit_masks(row.bytesize)
+          value = to_integer(row)
+          # Doubling the shift turns the additions into a running sum.
+          shift = bpp * 8
+          while shift < row.bytesize * 8
+            value = add_bytes(value, value >> shift, low, high)
+            shift *= 2
           end
-        when 2
-          while index < size
-            bytes[index] += prior[index]
-            index += 1
-          end
-        when 3
-          while index < size
-            bytes[index] = (bytes[index] + (bytes[index - bpp] + prior[index]) / 2) & 255
-            index += 1
-          end
-        when 4
-          while index < size
-            left = bytes[index - bpp]
-            up = prior[index]
-            upper_left = prior[index - bpp]
-            left_distance = (up - upper_left).abs
-            up_distance = (left - upper_left).abs
-            upper_left_distance = (left + up - upper_left - upper_left).abs
-            predictor = if left_distance <= up_distance && left_distance <= upper_left_distance
-              left
-            else
-              up_distance <= upper_left_distance ? up : upper_left
-            end
-            bytes[index] = (bytes[index] + predictor) & 255
-            index += 1
-          end
+          to_row(value, row.bytesize)
+        when 2 then to_row(add_bytes(to_integer(row), to_integer(previous), *bit_masks(row.bytesize)), row.bytesize)
+        when 3 then unfilter_average(row.bytes, previous, bpp)
+        when 4 then unfilter_paeth(row.bytes, previous, bpp)
         end
-        bytes.drop(bpp).pack("C*")
       end
 
       def filter(type, row, previous, bpp)
         raise ArgumentError, "unknown PNG filter: #{type}" unless type.between?(0, 4)
-        return row.b if type.zero?
+        return row.b if type.zero? || row.empty?
+        return filter_paeth(row, previous, bpp) if type == 4
 
-        bytes = pad(row, bpp)
-        prior = previous ? pad(previous, bpp) : Array.new(bytes.length, 0)
+        low, high = bit_masks(row.bytesize)
+        value = to_integer(row)
+        left = value >> (bpp * 8)
+        up = to_integer(previous)
+        predictor = case type
+        when 1 then left
+        when 2 then up
+        when 3 then (left & up) + (((left ^ up) >> 1) & low)
+        end
+        to_row(subtract_bytes(value, predictor, low, high), row.bytesize)
+      end
+
+      def unfilter_average(bytes, previous, bpp)
+        prior = previous ? previous.bytes : Array.new(bytes.length, 0)
+        size = bytes.length
+        bpp.times do |index|
+          left = 0
+          while index < size
+            bytes[index] = left = (bytes[index] + (left + prior[index]) / 2) & 255
+            index += bpp
+          end
+        end
+        bytes.pack("C*")
+      end
+      private_class_method :unfilter_average
+
+      def unfilter_paeth(bytes, previous, bpp)
+        prior = previous ? previous.bytes : Array.new(bytes.length, 0)
+        size = bytes.length
+        bpp.times do |index|
+          left = 0
+          upper_left = 0
+          while index < size
+            up = prior[index]
+            if up != upper_left
+              left_distance = up - upper_left
+              up_distance = left - upper_left
+              upper_left_distance = (left_distance + up_distance).abs
+              left_distance = left_distance.abs
+              up_distance = up_distance.abs
+              if left_distance > up_distance || left_distance > upper_left_distance
+                left = up_distance <= upper_left_distance ? up : upper_left
+              end
+              upper_left = up
+            end
+            bytes[index] = left = (bytes[index] + left) & 255
+            index += bpp
+          end
+        end
+        bytes.pack("C*")
+      end
+      private_class_method :unfilter_paeth
+
+      def filter_paeth(row, previous, bpp)
         output = row.bytes
+        bytes = Array.new(bpp, 0).concat(output)
+        prior = previous ? Array.new(bpp, 0).concat(previous.bytes) : Array.new(bytes.length, 0)
         size = output.length
         index = 0
-        case type
-        when 1
-          while index < size
-            output[index] -= bytes[index]
-            index += 1
-          end
-        when 2
-          while index < size
-            output[index] -= prior[index + bpp]
-            index += 1
-          end
-        when 3
-          while index < size
-            output[index] -= (bytes[index] + prior[index + bpp]) / 2
-            index += 1
-          end
-        when 4
-          while index < size
-            left = bytes[index]
-            up = prior[index + bpp]
-            upper_left = prior[index]
-            left_distance = (up - upper_left).abs
-            up_distance = (left - upper_left).abs
-            upper_left_distance = (left + up - upper_left - upper_left).abs
-            output[index] -= if left_distance <= up_distance && left_distance <= upper_left_distance
-              left
-            else
-              up_distance <= upper_left_distance ? up : upper_left
+        while index < size
+          left = bytes[index]
+          up = prior[index + bpp]
+          upper_left = prior[index]
+          if up != upper_left
+            left_distance = up - upper_left
+            up_distance = left - upper_left
+            upper_left_distance = (left_distance + up_distance).abs
+            left_distance = left_distance.abs
+            up_distance = up_distance.abs
+            if left_distance > up_distance || left_distance > upper_left_distance
+              left = up_distance <= upper_left_distance ? up : upper_left
             end
-            index += 1
           end
+          output[index] -= left
+          index += 1
         end
         output.pack("C*")
       end
+      private_class_method :filter_paeth
 
-      def pad(row, bpp)
-        Array.new(bpp, 0).concat(row.bytes)
+      def to_integer(row)
+        row ? row.unpack1("H*").to_i(16) : 0
       end
-      private_class_method :pad
+      private_class_method :to_integer
+
+      def to_row(value, size)
+        [value.to_s(16).rjust(size * 2, "0")].pack("H*")
+      end
+      private_class_method :to_row
+
+      def bit_masks(size)
+        all = (1 << (size * 8)) - 1
+        low = all / 255 * 127
+        [low, all ^ low]
+      end
+      private_class_method :bit_masks
+
+      # The top bit of each byte is handled apart so that no carry reaches the next byte.
+      def add_bytes(first, second, low, high)
+        ((first & low) + (second & low)) ^ ((first ^ second) & high)
+      end
+      private_class_method :add_bytes
+
+      def subtract_bytes(first, second, low, high)
+        ((first | high) - (second & low)) ^ ((first ^ second) & high) ^ high
+      end
+      private_class_method :subtract_bytes
     end
 
     module Encoder
       FILTERS = { none: [0], sub: [1], up: [2], average: [3], paeth: [4], adaptive: [0, 1, 2, 3, 4] }.freeze
-      BYTE_COSTS = Array.new(256) { |byte| byte < 128 ? byte : 256 - byte }.freeze
-      private_constant :FILTERS, :BYTE_COSTS
+      NEGATIVE_BYTES = (128..255).map(&:chr).join.freeze
+      BYTE_COSTS = NEGATIVE_BYTES.bytes.map { |byte| 256 - byte }.pack("C*").gsub(/[\\^-]/n) { |char| "\\#{char}" }.freeze
+      private_constant :FILTERS, :NEGATIVE_BYTES, :BYTE_COSTS
 
       module_function
 
@@ -451,7 +494,7 @@ module Tessel
           else rgba
           end
           candidates = kinds.map { |kind| [kind, Filters.filter(kind, row, previous, channels)] }
-          candidates = [candidates.min_by { |_, bytes| bytes.each_byte.sum { |byte| BYTE_COSTS[byte] } }] if candidates.length > 1
+          candidates = [candidates.min_by { |_, bytes| bytes.tr(NEGATIVE_BYTES, BYTE_COSTS).sum(0) }] if candidates.length > 1
           selected, filtered = candidates.first
           raw << selected.chr << filtered
           previous = row

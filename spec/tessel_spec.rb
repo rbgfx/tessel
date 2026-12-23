@@ -214,6 +214,30 @@ RSpec.describe Tessel do
     end
   end
 
+  it "filters every byte as the PNG specification defines" do
+    paeth = lambda do |left, up, upper_left|
+      estimate = left + up - upper_left
+      [left, up, upper_left].min_by.with_index { |value, order| [(estimate - value).abs, order] }
+    end
+    predictors = [->(*) { 0 }, ->(left, _, _) { left }, ->(_, up, _) { up }, ->(left, up, _) { (left + up) / 2 }, paeth]
+    random = Random.new(7)
+    [1, 3, 4, 8].each do |bpp|
+      row = random.bytes(bpp * 6).bytes
+      above = random.bytes(bpp * 6).bytes
+      [above, nil].each do |previous|
+        predictors.each_with_index do |predictor, type|
+          filtered = row.each_with_index.map do |value, index|
+            left, upper_left = [row, previous].map { |bytes| bytes && index >= bpp ? bytes[index - bpp] : 0 }
+            (value - predictor.call(left, previous ? previous[index] : 0, upper_left)) & 255
+          end
+          arguments = [previous&.pack("C*"), bpp]
+          expect(Tessel::PNG::Filters.filter(type, row.pack("C*"), *arguments).bytes).to eq(filtered)
+          expect(Tessel::PNG::Filters.unfilter(type, filtered.pack("C*"), *arguments).bytes).to eq(row)
+        end
+      end
+    end
+  end
+
   it "decodes packed samples, palettes, 16-bit channels, and transparent colors" do
     png = lambda do |width, height, bit_depth, color_type, rows, extra = {}, interlace: 0|
       output = Tessel::SIGNATURE.dup

@@ -7,6 +7,7 @@
 - Accept `#rgb` and `#rgba` colors.
 - Speed up palette generation and color quantization, most of all on photographic images.
 - Speed up PNG encoding and decoding, most of all for unfiltered RGBA images, the default output.
+- Speed up adaptive PNG output, and reading and writing of `sub` and `up` filtered rows.
 - Speed up alpha blits, translucent fills, `scale_nearest`, `to_rgb_bytes`, and PPM output.
 - Fix wrong colors when translucent pixels are blended onto a translucent surface.
 - Accept packed colors whose red channel is 35, the byte of a hash sign.
