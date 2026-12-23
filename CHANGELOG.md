@@ -6,6 +6,7 @@
 - Speed up PNG encoding and decoding, most of all for unfiltered RGBA images, the default output.
 - Speed up alpha blits, translucent fills, `scale_nearest`, `to_rgb_bytes`, and PPM output.
 - Fix wrong colors when translucent pixels are blended onto a translucent surface.
+- Accept packed colors whose red channel is 35, the byte of a hash sign.
 
 ## [0.2.1] - 2026-09-26
 

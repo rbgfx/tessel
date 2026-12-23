@@ -25,6 +25,14 @@ RSpec.describe Tessel do
     expect(image[2, 0]).to eq([0, 0, 0, 255])
   end
 
+  it "accepts every packed color, including one that starts with the byte of a hash sign" do
+    packed = Tessel::Color.pack([35, 1, 2, 255])
+    image = Tessel::Image.new(1, 1, fill: packed)
+
+    expect(image[0, 0]).to eq([35, 1, 2, 255])
+    expect { Tessel::Color.pack("#xyz") }.to raise_error(ArgumentError)
+  end
+
   it "writes and reads metadata" do
     image = Tessel::Image.new(1, 1, metadata: { "Software" => "tessel", "日本語" => "画像" })
     decoded = Tessel.decode(Tessel::PNG.encode(image))

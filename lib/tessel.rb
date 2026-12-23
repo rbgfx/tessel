@@ -26,7 +26,8 @@ module Tessel
     def pack(value)
       bytes = case value
       when String
-        if value.bytesize == 4 && !value.start_with?("#")
+        # "#abc" is text, but a packed color may also start with 0x23.
+        if value.bytesize == 4 && (value.encoding == Encoding::BINARY || !value.start_with?("#"))
           value.bytes
         else
         hex = value.delete_prefix("#")
