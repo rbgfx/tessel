@@ -5,7 +5,7 @@
 - Write palette PNGs with `color_type: :palette` for images of up to 256 colors.
 - Add `Quantize.remap` to reduce an image to a palette and keep its alpha.
 - Accept `#rgb` and `#rgba` colors.
-- Speed up palette generation and color quantization, most of all on photographic images.
+- Speed up palette generation and color quantization, most of all on photographic images and on images whose colors are all in the palette.
 - Speed up PNG encoding and decoding, most of all for unfiltered RGBA images, the default output.
 - Speed up setting single pixels from channel arrays, and BMP and PPM input and output.
 - Speed up adaptive PNG output, and reading and writing of `sub` and `up` filtered rows.

@@ -63,6 +63,8 @@ module Tessel
 
       pixels = image.bytes.unpack("N*")
       nearest = nearest_index(palette)
+      # Without an error to spread, error diffusion chooses the closest colors too.
+      dither = :none if dither == :floyd_steinberg && pixels.uniq.all? { |pixel| (pixel & 255).zero? || exact?(palette[nearest[pixel >> 8]], pixel) }
       indices = case dither
       when :none then pixels.map { |pixel| nearest[pixel >> 8] }
       when :ordered then ordered_indices(pixels, image.width, nearest)
@@ -81,18 +83,23 @@ module Tessel
       Image.from_rgba(image.width, image.height, pixels.pack("N*"), metadata: image.metadata)
     end
 
-    # Colors in the same 16x16x16 cell share a short list of palette entries that can be closest.
-    # Ties go to the lowest palette index.
+    # Colors in the same small cube share a short list of palette entries that can be closest.
+    # Each list is picked from the list of the larger cube around it. Ties go to the lowest palette index.
     def nearest_index(palette)
-      entries = palette.each_with_index.map { |color, index| [*color, index] }
-      candidates = Hash.new do |cells, cell|
-        red = (cell >> 16) + 8
-        green = ((cell >> 8) & 255) + 8
-        blue = (cell & 255) + 8
-        distances = palette.map { |entry| (entry[0] - red)**2 + (entry[1] - green)**2 + (entry[2] - blue)**2 }
-        # A color is less than 14 away from the center, so its closest entry is at most 28 further than the center's.
-        limit = (Math.sqrt(distances.min) + 28)**2
-        cells[cell] = entries.select.with_index { |_, index| distances[index] <= limit }
+      everything = palette.each_with_index.map { |color, index| [*color, index] }
+      candidates = [16, 8, 4].reduce(Hash.new(everything)) do |wider, size|
+        # A color is at most half a diagonal away from the center, so its closest entry
+        # is at most a whole diagonal further away than the center's. sqrt(3) is below 1.75.
+        diagonal = 1.75 * size
+        Hash.new do |cubes, cube|
+          red = (cube >> 16) + size / 2
+          green = ((cube >> 8) & 255) + size / 2
+          blue = (cube & 255) + size / 2
+          entries = wider[cube & (0x01010100 - 0x020202 * size)]
+          distances = entries.map { |entry| (entry[0] - red)**2 + (entry[1] - green)**2 + (entry[2] - blue)**2 }
+          limit = (Math.sqrt(distances.min) + diagonal)**2
+          cubes[cube] = entries.select.with_index { |_, index| distances[index] <= limit }
+        end
       end
       Hash.new do |cache, color|
         red = color >> 16
@@ -100,7 +107,7 @@ module Tessel
         blue = color & 255
         best = nil
         best_distance = 3 * 256 * 256
-        candidates[color & 0xf0f0f0].each do |entry_red, entry_green, entry_blue, index|
+        candidates[color & 0xfcfcfc].each do |entry_red, entry_green, entry_blue, index|
           distance = (entry_red -= red) * entry_red + (entry_green -= green) * entry_green + (entry_blue -= blue) * entry_blue
           if distance < best_distance
             best = index
@@ -111,6 +118,11 @@ module Tessel
       end
     end
     private_class_method :nearest_index
+
+    def exact?(color, pixel)
+      (color[0] << 16) | (color[1] << 8) | color[2] == pixel >> 8
+    end
+    private_class_method :exact?
 
     def ordered_indices(pixels, width, nearest)
       pixels.each_with_index.map do |pixel, index|

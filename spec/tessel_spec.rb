@@ -407,6 +407,26 @@ RSpec.describe Tessel do
     expect(indices.bytes).to eq(expected)
   end
 
+  it "maps colors to the closest entry of a full palette" do
+    random = Random.new(1)
+    palette = Array.new(256) { Array.new(3) { random.rand(256) } }
+    colors = Array.new(500) { Array.new(3) { random.rand(256) } }
+    image = Tessel::Image.from_rgba(500, 1, colors.flat_map { |color| [*color, 255] }.pack("C*"))
+    indices, = Tessel::Quantize.quantize(image, palette: palette)
+
+    distance = ->(color, entry) { entry.zip(color).sum { |a, b| (a - b)**2 } }
+    expected = colors.map { |color| palette.each_index.min_by { |index| [distance.call(color, palette[index]), index] } }
+    expect(indices.bytes).to eq(expected)
+  end
+
+  it "keeps palette colors as they are when it diffuses errors" do
+    palette = [[10, 20, 30], [200, 100, 50], [0, 0, 0]]
+    pixels = [[200, 100, 50, 255], [10, 20, 30, 128], [90, 90, 90, 0], [0, 0, 0, 255]]
+    image = Tessel::Image.from_rgba(2, 2, pixels.flatten.pack("C*"))
+    indices, = Tessel::Quantize.quantize(image, palette: palette, dither: :floyd_steinberg)
+    expect(indices.bytes.values_at(0, 1, 3)).to eq([1, 0, 2])
+  end
+
   it "quantizes an image without pixels" do
     %i[none ordered floyd_steinberg].each do |dither|
       expect(Tessel::Quantize.quantize(Tessel::Image.new(0, 3), palette: [[0, 0, 0]], dither: dither).first).to eq("")
