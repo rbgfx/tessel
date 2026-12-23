@@ -72,6 +72,29 @@ RSpec.describe Tessel do
     expect { Tessel.decode(bitfields.call(40, [0x3ff00000, 0xffc00, 0x3ff], "\0\0\0\0".b)) }.to raise_error(Tessel::UnsupportedError)
   end
 
+  it "reads 1, 4, and 8-bit palette BMP files" do
+    indexed = lambda do |depth, palette, rows, colors_used: palette.length, compression: 0|
+      offset = 54 + palette.length * 4
+      info = [40, 3, 2, 1, depth, compression, 0, 0, 0, colors_used, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
+      "BM".b + [offset + 8, 0, 0, offset].pack("L<S<S<L<") + info + palette.flatten.pack("C*") + rows
+    end
+    # Entries are stored as blue, green, red, and an unused byte.
+    palette = [[0, 0, 255, 0], [255, 0, 0, 0]]
+    red = [255, 0, 0, 255]
+    blue = [0, 0, 255, 255]
+    expected = [red, blue, red, blue, blue, red].flatten
+
+    { 1 => "\xC0\0\0\0\x40\0\0\0".b, 4 => "\x11\0\0\0\x01\0\0\0".b, 8 => "\1\1\0\0\0\1\0\0".b }.each do |depth, rows|
+      expect(Tessel.decode(indexed.call(depth, palette, rows)).bytes.bytes).to eq(expected)
+    end
+    full = indexed.call(1, palette, "\xC0\0\0\0\x40\0\0\0".b, colors_used: 0)
+    expect(Tessel.decode(full).bytes.bytes).to eq(expected)
+
+    expect { Tessel.decode(indexed.call(8, palette, "\1\2\0\0\0\1\0\0".b)) }.to raise_error(Tessel::DecodeError, /palette/)
+    expect { Tessel.decode(indexed.call(8, palette, "\0".b * 8, colors_used: 200)) }.to raise_error(Tessel::DecodeError, /palette/)
+    expect { Tessel.decode(indexed.call(8, palette, "\0".b * 8, compression: 1)) }.to raise_error(Tessel::UnsupportedError, /compression 1/)
+  end
+
   it "rejects truncated PPM headers and invalid sample data" do
     expect { Tessel.decode("P6\n2 ") }.to raise_error(Tessel::DecodeError)
     expect { Tessel.decode("P6\n1 1\n255\n\x00".b) }.to raise_error(Tessel::DecodeError)

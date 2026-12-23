@@ -66,6 +66,15 @@ module Tessel
 
       bytes.unpack("a3" * (bytes.bytesize / 3)).join("\xFF".b) << 255
     end
+
+    def samples(row, width, bit_depth)
+      return row.unpack("n*") if bit_depth == 16
+      return row.bytes if bit_depth == 8
+
+      mask = (1 << bit_depth) - 1
+      shifts = (0..8 - bit_depth).step(bit_depth).to_a.reverse
+      row.each_byte.flat_map { |byte| shifts.map { |shift| (byte >> shift) & mask } }.first(width)
+    end
   end
   private_constant :Pixels
 
@@ -743,9 +752,9 @@ module Tessel
 
       def rgba_row(row, width, bit_depth, color_type, pixels, transparency)
         return row if color_type == 6 && bit_depth == 8
-        return samples(row, width, bit_depth).map! { |sample| pixels[sample] || raise(DecodeError, "PNG palette index out of range") }.pack("L*") if pixels
+        return Pixels.samples(row, width, bit_depth).map! { |sample| pixels[sample] || raise(DecodeError, "PNG palette index out of range") }.pack("L*") if pixels
 
-        samples = samples(row, width, bit_depth)
+        samples = Pixels.samples(row, width, bit_depth)
         values = bit_depth == 16 ? samples.map { |sample| (sample * 255 + 32_767) / 65_535 } : samples
         case color_type
         when 0, 2
@@ -761,16 +770,6 @@ module Tessel
         end
       end
       private_class_method :rgba_row
-
-      def samples(row, width, bit_depth)
-        return row.unpack("n*") if bit_depth == 16
-        return row.bytes if bit_depth == 8
-
-        mask = (1 << bit_depth) - 1
-        shifts = (0..8 - bit_depth).step(bit_depth).to_a.reverse
-        row.each_byte.flat_map { |byte| shifts.map { |shift| (byte >> shift) & mask } }.first(width)
-      end
-      private_class_method :samples
 
       def parse_metadata(chunks, remaining)
         chunks.each_with_object({}) do |(type, data), metadata|
@@ -921,7 +920,7 @@ module Tessel
       offset = bytes.byteslice(10, 4).unpack1("L<")
       header_size = bytes.byteslice(14, 4).unpack1("L<")
       width, height, planes, depth, compression = bytes.byteslice(18, 16).unpack("l<l<S<S<L<")
-      raise UnsupportedError, "unsupported BMP" unless header_size >= 40 && planes == 1 && [24, 32].include?(depth) && (compression.zero? || (compression == 3 && depth == 32))
+      raise UnsupportedError, "unsupported BMP: #{depth} bits per pixel, compression #{compression}" unless header_size >= 40 && planes == 1 && [1, 4, 8, 24, 32].include?(depth) && (compression.zero? || (compression == 3 && depth == 32))
       top_down = height.negative?
       height = height.abs
       raise DecodeError, "invalid BMP dimensions" unless width.positive? && height.positive?
@@ -929,10 +928,16 @@ module Tessel
       row_size = ((width * depth + 31) / 32) * 4
       raise DecodeError, "truncated BMP pixel data" if offset < 54 || offset + row_size * height > bytes.bytesize
       shifts = mask_shifts(bytes, header_size) if compression == 3
+      palette = palette(bytes, header_size, depth, offset) if depth <= 8
       output = "".b
       height.times do |row|
         source_y = top_down ? row : height - row - 1
-        data = bytes.byteslice(offset + source_y * row_size, width * depth / 8)
+        data = bytes.byteslice(offset + source_y * row_size, (width * depth + 7) / 8)
+        if palette
+          colors = Pixels.samples(data, width, depth).map { |index| palette[index] || raise(DecodeError, "BMP palette index out of range") }
+          output << colors.pack("L*")
+          next
+        end
         rgba = if shifts
           data.unpack("L<*").flat_map { |pixel| shifts.map { |shift| shift ? (pixel >> shift) & 255 : 255 } }
         else
@@ -945,6 +950,16 @@ module Tessel
       raise e if e.is_a?(Tessel::Error) || e.is_a?(ArgumentError)
       raise DecodeError, "invalid BMP: #{e.message}"
     end
+
+    def palette(bytes, header_size, depth, offset)
+      count = bytes.byteslice(46, 4).unpack1("L<")
+      count = 1 << depth if count.zero?
+      start = 14 + header_size
+      raise DecodeError, "invalid BMP palette" if count > 1 << depth || start + count * 4 > offset
+
+      bytes.byteslice(start, count * 4).unpack("a4" * count).map { |color| (color.byteslice(0, 3).reverse << 255).unpack1("L") }
+    end
+    private_class_method :palette
 
     # Returns the bit offset of each RGBA channel, with nil for a missing alpha channel.
     def mask_shifts(bytes, header_size)
