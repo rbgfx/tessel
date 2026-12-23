@@ -33,6 +33,12 @@ RSpec.describe Tessel do
     expect { Tessel::Color.pack("#xyz") }.to raise_error(ArgumentError)
   end
 
+  it "expands short hex colors" do
+    expect(Tessel::Color.pack("#fa0").bytes).to eq([255, 170, 0, 255])
+    expect(Tessel::Color.pack("#fa08").bytes).to eq([255, 170, 0, 136])
+    expect { Tessel::Color.pack("#fa") }.to raise_error(ArgumentError, /#rgb/)
+  end
+
   it "writes and reads metadata" do
     image = Tessel::Image.new(1, 1, metadata: { "Software" => "tessel", "日本語" => "画像" })
     decoded = Tessel.decode(Tessel::PNG.encode(image))

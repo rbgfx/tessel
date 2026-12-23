@@ -31,7 +31,8 @@ module Tessel
           value.bytes
         else
         hex = value.delete_prefix("#")
-        raise ArgumentError, "color must be #rrggbb or #rrggbbaa" unless [6, 8].include?(hex.length) && hex.match?(/\A[0-9a-fA-F]+\z/)
+        hex = hex.gsub(/./) { |digit| digit * 2 } if value.start_with?("#") && hex.length.between?(3, 4)
+        raise ArgumentError, "color must be #rgb, #rgba, #rrggbb, or #rrggbbaa" unless [6, 8].include?(hex.length) && hex.match?(/\A[0-9a-fA-F]+\z/)
 
         hex.scan(/../).map { |part| part.to_i(16) }
         end

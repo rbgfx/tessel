@@ -72,7 +72,8 @@ puts "#{indices.bytesize} indexed pixels, #{palette.length} colors"
 
 Use <code>fill_rect</code>, <code>hspan</code>, <code>blit</code>, and
 <code>blit_mask</code> for drawing. Image operations clip to the surface
-boundaries.
+boundaries. A color is an array of three or four channel values or a hex string
+(`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`).
 
 `Tessel::Quantize.palette_for(images, colors:)` samples visible pixels from one
 image or an array of images and builds a deterministic median-cut RGB palette.
