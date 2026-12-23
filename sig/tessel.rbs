@@ -2,6 +2,8 @@ module Tessel
   VERSION: String
 
   class Image
+    def flip_horizontal: () -> Image
+    def rotate: (Numeric degrees) -> Image
   end
 
   module Quantize

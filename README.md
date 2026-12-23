@@ -23,7 +23,7 @@ Tessel is the shared pixel layer for the rbgfx ecosystem. It reads and writes co
 - BMP input (1, 4, 8, 16, 24, and 32-bit, including run-length encoding and color masks)
   and 32-bit output.
 - Straight-alpha RGBA8 pixels with row-major, top-down storage.
-- Clipped rectangles, horizontal spans, alpha blits, masks, crop, and resize.
+- Clipped rectangles, horizontal spans, alpha blits, masks, crop, resize, flips, and quarter turns.
 - Median-cut palettes, fixed palettes, nearest-color mapping, and ordered or
   Floyd–Steinberg dithering for indexed image output.
 - Explicit decode, unsupported-format, and pixel-limit errors.
@@ -75,6 +75,19 @@ Use <code>fill_rect</code>, <code>hspan</code>, <code>blit</code>, and
 <code>blit_mask</code> for drawing. Image operations clip to the surface
 boundaries. A color is an array of three or four channel values or a hex string
 (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`).
+
+`flip_horizontal`, `flip_vertical`, and `rotate` return a new image. `rotate`
+turns clockwise by a multiple of 90 degrees, and a negative value turns the
+other way:
+
+~~~ruby
+sprite = Tessel::Image.new(32, 16, fill: "#38bdf8")
+sprite.fill_rect(24, 0, 8, 8, "#e85d75")
+
+facing_left = sprite.flip_horizontal
+facing_down = sprite.rotate(90)
+puts [facing_down.width, facing_down.height].inspect # => [16, 32]
+~~~
 
 `Tessel::Quantize.palette_for(images, colors:)` samples visible pixels from one
 image or an array of images and builds a deterministic median-cut RGB palette.

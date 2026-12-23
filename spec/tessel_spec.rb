@@ -272,6 +272,24 @@ RSpec.describe Tessel do
     expect([target[0, 1], target[1, 1]]).to eq([[100, 50, 25, 255], [100, 50, 25, 255]])
   end
 
+  it "mirrors and turns an image without changing its pixels or metadata" do
+    letters = ->(image) { image.bytes.unpack("a4" * image.width * image.height).map { |pixel| pixel[0] }.each_slice(image.width).map(&:join) }
+    image = described_class::Image.from_rgba(3, 2, %w[A B C D E F].map { |letter| "#{letter}bc\x80" }.join.b, metadata: { "Title" => "letters" })
+
+    expect(letters.call(image.flip_horizontal)).to eq(%w[CBA FED])
+    expect(letters.call(image.rotate(90))).to eq(%w[DA EB FC])
+    expect(letters.call(image.rotate(180))).to eq(%w[FED CBA])
+    expect(letters.call(image.rotate(270))).to eq(%w[CF BE AD])
+    expect(image.rotate(-90).bytes).to eq(image.rotate(270).bytes)
+    expect(image.rotate(720).bytes).to eq(image.bytes)
+    expect([image.flip_horizontal, image.rotate(90)].map(&:metadata)).to all(eq("Title" => "letters"))
+    expect(letters.call(image)).to eq(%w[ABC DEF])
+
+    empty = described_class::Image.new(3, 0)
+    expect([empty.rotate(90), empty.flip_horizontal].map { |result| [result.width, result.height] }).to eq([[0, 3], [3, 0]])
+    [45, 90.5, Float::NAN, Float::INFINITY, nil, "90"].each { |degrees| expect { image.rotate(degrees) }.to raise_error(ArgumentError, /multiple of 90/) }
+  end
+
   it "scales to the nearest source pixel in both directions" do
     image = Tessel::Image.from_rgba(3, 2, Array.new(6) { |i| [i, 0, 0, 255] }.flatten.pack("C*"), metadata: { "a" => "b" })
     red = ->(scaled) { scaled.bytes.unpack("C*").each_slice(4).map(&:first) }

@@ -243,6 +243,22 @@ module Tessel
       result
     end
 
+    def flip_horizontal
+      Image.from_rgba(@width, @height, pixel_rows.map { |row| row.reverse.pack("L*") }.join, metadata: @metadata)
+    end
+
+    # Turns the image clockwise.
+    def rotate(degrees)
+      raise ArgumentError, "degrees must be a multiple of 90" unless degrees.is_a?(Numeric) && (degrees % 90).zero?
+
+      case degrees % 360
+      when 0 then dup
+      when 90 then Image.from_rgba(@height, @width, pixel_rows.reverse.transpose.map { |row| row.pack("L*") }.join, metadata: @metadata)
+      when 180 then Image.from_rgba(@width, @height, @data.unpack("L*").reverse.pack("L*"), metadata: @metadata)
+      else Image.from_rgba(@height, @width, pixel_rows.transpose.reverse.map { |row| row.pack("L*") }.join, metadata: @metadata)
+      end
+    end
+
     def scale_nearest(width, height)
       width, height = Integer(width), Integer(height)
       raise ArgumentError, "dimensions must be non-negative" if width.negative? || height.negative?
@@ -280,6 +296,10 @@ module Tessel
     end
 
     private
+
+    def pixel_rows
+      Array.new(@height) { |y| @data.byteslice(y * @width * 4, @width * 4).unpack("L*") }
+    end
 
     def blend_span(target, source)
       size = source.bytesize

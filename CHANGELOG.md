@@ -18,6 +18,7 @@
 - Read uncompressed BMP files with 1, 4, or 8-bit palettes.
 - Read 16-bit and run-length encoded BMP files.
 - Read 32-bit BMP files with color masks, such as those written by ImageMagick and macOS.
+- Add `Image#flip_horizontal`, and `Image#rotate` for quarter turns.
 
 ## [0.2.1] - 2026-09-26
 
