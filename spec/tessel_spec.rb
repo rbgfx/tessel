@@ -171,6 +171,26 @@ RSpec.describe Tessel do
     expect(indices.bytes).to eq([0, 0])
   end
 
+  it "maps every pixel to the closest palette color and prefers the first of equally close colors" do
+    levels = [0, 40, 90, 128, 200, 255]
+    colors = levels.product(levels, levels)
+    image = Tessel::Image.from_rgba(colors.length, 1, colors.flat_map { |color| [*color, 255] }.pack("C*"))
+    palette = [[90, 90, 90], [0, 90, 0], [40, 40, 40], [90, 90, 90], [255, 90, 0], [200, 255, 128], [80, 40, 40]]
+    indices, = Tessel::Quantize.quantize(image, palette: palette)
+
+    expected = colors.map do |color|
+      distances = palette.map { |entry| entry.zip(color).sum { |a, b| (a - b)**2 } }
+      distances.index(distances.min)
+    end
+    expect(indices.bytes).to eq(expected)
+  end
+
+  it "quantizes an image without pixels" do
+    %i[none ordered floyd_steinberg].each do |dither|
+      expect(Tessel::Quantize.quantize(Tessel::Image.new(0, 3), palette: [[0, 0, 0]], dither: dither).first).to eq("")
+    end
+  end
+
   it "provides the fixed 256-color and web-safe palettes" do
     expect(Tessel::Quantize.fixed_palette.length).to eq(256)
     expect(Tessel::Quantize.web_safe_palette.length).to eq(216)

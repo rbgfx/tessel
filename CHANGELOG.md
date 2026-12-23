@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Speed up palette generation and color quantization, most of all on photographic images.
+
 ## [0.2.1] - 2026-09-26
 
 - Limit decoded PNG text metadata to prevent excessive memory use.
