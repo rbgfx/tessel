@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-24
 
 - Write palette PNGs with `color_type: :palette` for images of up to 256 colors.
 - Add `Quantize.remap` to reduce an image to a palette and keep its alpha.
