@@ -40,6 +40,12 @@ RSpec.describe Tessel do
     expect(decoded.metadata).to eq(image.metadata)
   end
 
+  it "rejects metadata that PNG text chunks cannot hold" do
+    [{ "" => "value" }, { "a\0b" => "value" }, { "note" => "\xFF" }, { "note" => "\xFF".b }].each do |metadata|
+      expect { Tessel::PNG.encode(Tessel::Image.new(1, 1, metadata: metadata)) }.to raise_error(ArgumentError, /metadata/)
+    end
+  end
+
   it "round trips BMP pixels including alpha" do
     image = Tessel::Image.from_rgba(2, 1, [1, 2, 3, 4, 255, 128, 0, 200].pack("C*"))
     expect(Tessel.decode(Tessel::BMP.encode(image)).bytes).to eq(image.bytes)

@@ -466,8 +466,10 @@ module Tessel
 
       def write_metadata(output, metadata)
         metadata.each do |key, value|
-          key = String(key)
-          value = String(value)
+          key = metadata_text(key)
+          value = metadata_text(value)
+          raise ArgumentError, "PNG metadata keys must not be empty or contain NUL" if key.empty? || key.include?("\0")
+
           if key.bytesize.between?(1, 79) && key.ascii_only? && value.encode("ISO-8859-1")
             Chunk.write(output, "tEXt", key.b + "\0".b + value.encode("ISO-8859-1").b)
           else
@@ -478,6 +480,16 @@ module Tessel
         end
       end
       private_class_method :write_metadata
+
+      def metadata_text(value)
+        text = String(value).encode("UTF-8")
+        raise ArgumentError, "PNG metadata must be valid text" unless text.valid_encoding?
+
+        text
+      rescue EncodingError
+        raise ArgumentError, "PNG metadata must be valid text"
+      end
+      private_class_method :metadata_text
     end
 
     module Decoder
