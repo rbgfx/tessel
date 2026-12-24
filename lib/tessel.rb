@@ -540,9 +540,7 @@ module Tessel
           when 4 then rgba.bytes.each_slice(4).flat_map { |r, g, b, a| [(0.299 * r + 0.587 * g + 0.114 * b).round, a] }.pack("C*")
           else rgba
           end
-          candidates = kinds.map { |kind| [kind, Filters.filter(kind, row, previous, channels)] }
-          candidates = [candidates.min_by { |_, bytes| bytes.tr(NEGATIVE_BYTES, BYTE_COSTS).sum(0) }] if candidates.length > 1
-          selected, filtered = candidates.first
+          selected, filtered = choose_filter(kinds, row, previous, channels)
           raw << selected.chr << filtered
           previous = row
         end
@@ -556,6 +554,18 @@ module Tessel
         output
       end
 
+      def choose_filter(kinds, row, previous, channels)
+        # Up and Paeth turn a repeated row into zeros, and adaptive output cannot beat that.
+        if row == previous && (kinds.length > 1 || [2, 4].include?(kinds.first))
+          zeros = "\0".b * row.bytesize
+          return [kinds.length == 1 ? kinds.first : (row == zeros ? 0 : 2), zeros]
+        end
+
+        candidates = kinds.map { |kind| [kind, Filters.filter(kind, row, previous, channels)] }
+        candidates.length == 1 ? candidates.first : candidates.min_by { |_, bytes| bytes.tr(NEGATIVE_BYTES, BYTE_COSTS).sum(0) }
+      end
+      private_class_method :choose_filter
+
       def index_colors(image)
         pixels = image.bytes.unpack("N*")
         # tRNS holds alpha for the first entries only, so translucent colors lead.
@@ -566,14 +576,9 @@ module Tessel
         end
 
         bit_depth = [1, 2, 4, 8].find { |bits| colors.length <= 1 << bits }
-        per_byte = 8 / bit_depth
-        positions = colors.each_with_index.to_h
-        rows = pixels.each_slice(image.width).map do |row|
-          row.each_slice(per_byte).map do |group|
-            byte = group.reduce(0) { |bits, pixel| (bits << bit_depth) | positions[pixel] }
-            byte << (per_byte - group.length) * bit_depth
-          end.pack("C*")
-        end
+        # As text, the digits of a row join into bytes, and pack fills up the last byte with zeros.
+        digits = colors.each_with_index.to_h { |color, index| [color, index.to_s(2).rjust(bit_depth, "0")] }
+        rows = pixels.each_slice(image.width).map { |row| [row.map { |pixel| digits[pixel] }.join].pack("B*") }
         [colors, bit_depth, rows]
       end
       private_class_method :index_colors
@@ -736,13 +741,16 @@ module Tessel
         cursor = 0
         if interlace.zero?
           rgba = String.new(capacity: width * height * 4, encoding: Encoding::BINARY)
-          previous = nil
+          previous = converted = nil
+          zeros = "\0".b * row_bytes
           height.times do
             filter = inflated.getbyte(cursor)
             row = inflated.byteslice(cursor + 1, row_bytes)
             cursor += row_bytes + 1
-            decoded = Filters.unfilter(filter, row, previous, bpp)
-            rgba << rgba_row(decoded, width, bit_depth, color_type, pixels, transparency)
+            # Screenshots repeat many rows, and up and Paeth store a repeated row as zeros.
+            decoded = previous && row == zeros && [2, 4].include?(filter) ? previous : Filters.unfilter(filter, row, previous, bpp)
+            converted = rgba_row(decoded, width, bit_depth, color_type, pixels, transparency) unless decoded == previous
+            rgba << converted
             previous = decoded
           end
         else

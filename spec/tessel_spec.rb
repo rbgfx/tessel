@@ -15,6 +15,16 @@ RSpec.describe Tessel do
     expect(decoded.bytes).to eq(image.bytes)
   end
 
+  it "round trips repeated rows with every PNG filter" do
+    rows = [[0, 0, 0], [0, 0, 0], [9, 200, 9], [9, 200, 9], [0, 0, 0], [7, 7, 7], [7, 7, 7]]
+    pixels = rows.flat_map { |row| row.map { |channel| [channel, 255 - channel, channel / 2, 255] } }
+    image = Tessel::Image.from_rgba(3, 7, pixels.flatten.pack("C*"))
+
+    %i[none sub up average paeth adaptive].product(%i[rgba rgb palette]).each do |filter, color_type|
+      expect(Tessel.decode(Tessel::PNG.encode(image, filter: filter, color_type: color_type))).to eq(image)
+    end
+  end
+
   it "describes an image without its pixels" do
     expect(Tessel::Image.new(320, 180).inspect).to eq("#<Tessel::Image 320x180>")
   end
