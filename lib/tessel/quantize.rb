@@ -8,7 +8,8 @@ module Tessel
       [2, 50, 14, 62, 1, 49, 13, 61], [34, 18, 46, 30, 33, 17, 45, 29],
       [10, 58, 6, 54, 9, 57, 5, 53], [42, 26, 38, 22, 41, 25, 37, 21]
     ].freeze
-    private_constant :MATRIX
+    CLAMPED = Array.new(1024) { |value| (value - 256).clamp(0, 255) }.freeze
+    private_constant :MATRIX, :CLAMPED
 
     module_function
 
@@ -62,13 +63,14 @@ module Tessel
       raise ArgumentError, "palette must contain at most 256 colors" if palette.length > 256
 
       pixels = image.bytes.unpack("N*")
-      nearest = nearest_index(palette)
+      lists = candidates(palette)
+      nearest = Hash.new { |cache, color| cache[color] = closest(lists, color >> 16, (color >> 8) & 255, color & 255)[4] }
       # Without an error to spread, error diffusion chooses the closest colors too.
       dither = :none if dither == :floyd_steinberg && pixels.uniq.all? { |pixel| (pixel & 255).zero? || exact?(palette[nearest[pixel >> 8]], pixel) }
       indices = case dither
       when :none then pixels.map { |pixel| nearest[pixel >> 8] }
       when :ordered then ordered_indices(pixels, image.width, nearest)
-      else diffused_indices(pixels, image.width, palette, nearest, serpentine)
+      else diffused_indices(pixels, image.width, lists, serpentine)
       end
       [indices.pack("C*"), palette]
     end
@@ -85,41 +87,55 @@ module Tessel
 
     # Colors in the same small cube share a short list of palette entries that can be closest.
     # Each list is picked from the list of the larger cube around it. Ties go to the lowest palette index.
-    def nearest_index(palette)
-      everything = palette.each_with_index.map { |color, index| [*color, index] }
-      candidates = [16, 8, 4].reduce(Hash.new(everything)) do |wider, size|
+    # The lists of the last palette are kept, because the frames of an animation often share one.
+    def candidates(palette)
+      last_palette, lists = Thread.current[:tessel_candidates]
+      return lists if last_palette == palette
+
+      # The score 2pc - p*p grows as the distance between a color c and a palette entry p shrinks.
+      everything = palette.each_with_index.map do |(red, green, blue), index|
+        [2 * red, 2 * green, 2 * blue, red * red + green * green + blue * blue, index, (red << 32) | (green << 16) | blue]
+      end
+      lists = [32, 16, 8].reduce(Hash.new(everything)) do |wider, size|
+        half = size / 2
         Hash.new do |cubes, cube|
-          red = (cube >> 16) + size / 2
-          green = ((cube >> 8) & 255) + size / 2
-          blue = (cube & 255) + size / 2
           entries = wider[cube & (0x01010100 - 0x020202 * size)]
-          distances = entries.map { |entry| (entry[0] - red)**2 + (entry[1] - green)**2 + (entry[2] - blue)**2 }
-          best_distance = distances.min
-          best_red, best_green, best_blue = entries[distances.index(best_distance)]
-          # Moving from the center to a corner of the cube brings an entry closer, compared with
-          # the center's best entry, by at most the cube size times their difference in each channel.
+          next cubes[cube] = entries if entries.length == 1
+
+          red = (cube >> 16) + half
+          green = ((cube >> 8) & 255) + half
+          blue = (cube & 255) + half
+          scores = entries.map { |entry| red * entry[0] + green * entry[1] + blue * entry[2] - entry[3] }
+          best_score = scores.max
+          best_red, best_green, best_blue = entries[scores.index(best_score)]
+          # Moving from the center to a corner of the cube raises an entry's score, compared with
+          # the center's best entry, by at most half the cube size times their difference in each channel.
           cubes[cube] = entries.select.with_index do |(entry_red, entry_green, entry_blue), index|
-            distances[index] - best_distance <= size * ((entry_red - best_red).abs + (entry_green - best_green).abs + (entry_blue - best_blue).abs)
+            best_score - scores[index] <= half * ((entry_red - best_red).abs + (entry_green - best_green).abs + (entry_blue - best_blue).abs)
           end
         end
       end
-      Hash.new do |cache, color|
-        red = color >> 16
-        green = (color >> 8) & 255
-        blue = color & 255
-        best = nil
-        best_distance = 3 * 256 * 256
-        candidates[color & 0xfcfcfc].each do |entry_red, entry_green, entry_blue, index|
-          distance = (entry_red -= red) * entry_red + (entry_green -= green) * entry_green + (entry_blue -= blue) * entry_blue
-          if distance < best_distance
-            best = index
-            best_distance = distance
-          end
-        end
-        cache[color] = best
-      end
+      Thread.current[:tessel_candidates] = [palette.map(&:dup), lists]
+      lists
     end
-    private_class_method :nearest_index
+    private_class_method :candidates
+
+    def closest(lists, red, green, blue)
+      entries = lists[((red << 16) | (green << 8) | blue) & 0xf8f8f8]
+      best = entries[0]
+      return best if entries.length == 1
+
+      best_score = -3 * 256 * 256
+      entries.each do |entry|
+        score = red * entry[0] + green * entry[1] + blue * entry[2] - entry[3]
+        if score > best_score
+          best_score = score
+          best = entry
+        end
+      end
+      best
+    end
+    private_class_method :closest
 
     def exact?(color, pixel)
       (color[0] << 16) | (color[1] << 8) | color[2] == pixel >> 8
@@ -134,48 +150,43 @@ module Tessel
     end
     private_class_method :ordered_indices
 
-    def diffused_indices(pixels, width, palette, nearest, serpentine)
-      return [] if pixels.empty?
-
+    # The errors of the three channels travel in one integer with 16 bits for each channel, in sixteenths.
+    def diffused_indices(pixels, width, lists, serpentine)
       indices = Array.new(pixels.length)
       # One spare pixel on each side absorbs the error that leaves the row.
-      errors = Array.new((width + 2) * 3, 0)
-      pixels.each_slice(width).with_index do |row, y|
-        following = Array.new((width + 2) * 3, 0)
-        reverse = serpentine && y.odd?
-        ahead = reverse ? -3 : 3
-        x = reverse ? row.length - 1 : 0
-        row.length.times do
-          pixel = row[x]
+      errors = Array.new(width + 2, 0)
+      0.step(pixels.length - 1, width) do |start|
+        following = Array.new(width + 2, 0)
+        reverse = serpentine && (start / width).odd?
+        ahead = reverse ? -1 : 1
+        x = reverse ? width - 1 : 0
+        previous = before_previous = 0
+        width.times do
+          pixel = pixels[start + x]
           if (pixel & 255).zero?
-            indices[y * width + x] = nearest[pixel >> 8]
+            indices[start + x] = closest(lists, pixel >> 24, (pixel >> 16) & 255, (pixel >> 8) & 255)[4]
+            error = 0
           else
-            at = (x + 1) * 3
-            red = clamp((pixel >> 24) + errors[at] / 16)
-            green = clamp(((pixel >> 16) & 255) + errors[at + 1] / 16)
-            blue = clamp(((pixel >> 8) & 255) + errors[at + 2] / 16)
-            index = nearest[(red << 16) | (green << 8) | blue]
-            indices[y * width + x] = index
-            color = palette[index]
-            diffuse(errors, following, at, ahead, red - color[0])
-            diffuse(errors, following, at + 1, ahead, green - color[1])
-            diffuse(errors, following, at + 2, ahead, blue - color[2])
+            # 256 added to each channel keeps the sum positive until the table clamps it.
+            sum = ((pixel >> 24) << 36) + ((pixel & 0xff0000) << 4) + ((pixel & 0xff00) >> 4) + errors[x + 1] + previous * 7 + 0x1000_1000_1000
+            red = CLAMPED[sum >> 36]
+            green = CLAMPED[(sum >> 20) & 1023]
+            blue = CLAMPED[(sum >> 4) & 1023]
+            entry = closest(lists, red, green, blue)
+            indices[start + x] = entry[4]
+            error = ((red << 32) | (green << 16) | blue) - entry[5]
           end
-          x += reverse ? -1 : 1
+          following[x + 1 - ahead] = error * 3 + previous * 5 + before_previous
+          before_previous = previous
+          previous = error
+          x += ahead
         end
+        following[x + 1 - ahead] = previous * 5 + before_previous
         errors = following
       end
       indices
     end
     private_class_method :diffused_indices
-
-    def diffuse(current, following, at, ahead, error)
-      current[at + ahead] += error * 7
-      following[at - ahead] += error * 3
-      following[at] += error * 5
-      following[at + ahead] += error
-    end
-    private_class_method :diffuse
 
     def clamp(value)
       value.negative? ? 0 : (value > 255 ? 255 : value)

@@ -414,6 +414,43 @@ RSpec.describe Tessel do
     expect(indices.bytes).to eq([0, 1, 1, 0])
   end
 
+  it "spreads the error of each channel by the Floyd-Steinberg weights" do
+    random = Random.new(7)
+    width, height = 23, 9
+    pixels = Array.new(width * height) { [*Array.new(3) { [0, 255, random.rand(256)].sample(random: random) }, random.rand(8).zero? ? 0 : 255] }
+    palette = Array.new(9) { Array.new(3) { random.rand(256) } }
+    image = Tessel::Image.from_rgba(width, height, pixels.flatten.pack("C*"))
+
+    errors = Hash.new(0)
+    expected = Array.new(pixels.length)
+    height.times do |y|
+      ahead = y.odd? ? -1 : 1
+      (y.odd? ? (width - 1).downto(0) : 0...width).each do |x|
+        *color, alpha = pixels[y * width + x]
+        color = color.each_with_index.map { |value, channel| (value + errors[[x, y, channel]] / 16).clamp(0, 255) } if alpha.positive?
+        distances = palette.map { |entry| entry.zip(color).sum { |a, b| (a - b)**2 } }
+        expected[y * width + x] = index = distances.index(distances.min)
+        next if alpha.zero?
+
+        color.zip(palette[index]).each_with_index do |(value, chosen), channel|
+          { [ahead, 0] => 7, [-ahead, 1] => 3, [0, 1] => 5, [ahead, 1] => 1 }.each { |(dx, dy), weight| errors[[x + dx, y + dy, channel]] += (value - chosen) * weight }
+        end
+      end
+    end
+
+    expect(Tessel::Quantize.quantize(image, palette: palette, dither: :floyd_steinberg).first.bytes).to eq(expected)
+  end
+
+  it "follows a palette that changes between two images" do
+    image = Tessel::Image.new(1, 1, fill: [200, 200, 200])
+    palette = [[0, 0, 0], [255, 255, 255]]
+    first, = Tessel::Quantize.quantize(image, palette: palette)
+    palette[0][0, 3] = [190, 190, 190]
+    second, = Tessel::Quantize.quantize(image, palette: palette)
+
+    expect([first, second].map(&:bytes)).to eq([[1], [0]])
+  end
+
   it "does not diffuse color error from transparent pixels" do
     image = Tessel::Image.from_rgba(2, 1, [0, 255, 0, 0, 127, 127, 127, 255].pack("C*"))
     indices, = Tessel::Quantize.quantize(image, palette: [[0, 0, 0], [255, 255, 255]], dither: :floyd_steinberg)

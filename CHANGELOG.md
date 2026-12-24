@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Compare images by size and pixels with `==`, so a file that was written and read again equals its source. Metadata does not count. `==` compared identity before; use `equal?` for that. Hash keys and `uniq` still compare identity.
+- Speed up Floyd–Steinberg dithering, most of all of many images with one palette, such as the frames of an animation. The output is the same.
 
 ## [0.3.0] - 2026-12-24
 
