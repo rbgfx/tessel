@@ -123,6 +123,13 @@ module Tessel
       "#<#{self.class} #{@width}x#{@height}>"
     end
 
+    # Images are equal when they have the same size and pixels. Metadata does not count.
+    # eql? and hash keep comparing identity, so an image stays a usable hash key while it is drawn on.
+    def ==(other)
+      equal?(other) || (other.is_a?(Image) && @width == other.width && @height == other.height &&
+        @data == other.instance_variable_get(:@data))
+    end
+
     def [](x, y)
       x = Integer(x)
       y = Integer(y)

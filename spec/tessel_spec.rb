@@ -19,6 +19,29 @@ RSpec.describe Tessel do
     expect(Tessel::Image.new(320, 180).inspect).to eq("#<Tessel::Image 320x180>")
   end
 
+  it "compares images by size and pixels, not by metadata" do
+    image = Tessel::Image.new(3, 2, fill: "#336699", metadata: { "Title" => "blue" })
+    decoded = Tessel.decode(Tessel::PNG.encode(image, metadata: {}))
+    changed = image.dup
+    changed[2, 1] = [51, 102, 153, 254]
+
+    expect(decoded).to eq(image)
+    expect([changed, decoded].index(image)).to eq(1)
+    expect(changed).not_to eq(image)
+    expect(Tessel::Image.new(2, 3, fill: "#336699")).not_to eq(image)
+    expect(image).not_to eq(image.bytes)
+    expect(image).not_to eq(nil)
+  end
+
+  it "keeps an image usable as a hash key while it is drawn on" do
+    image = Tessel::Image.new(2, 2)
+    names = { image => "canvas" }
+    image.clear("#ffffff")
+
+    expect(names[image]).to eq("canvas")
+    expect(names[image.dup]).to be_nil
+  end
+
   it "clips spans and alpha blends" do
     image = Tessel::Image.new(3, 2, fill: "#000000")
     image.hspan(-1, 1, 0, [255, 0, 0, 255])

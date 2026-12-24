@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Compare images by size and pixels with `==`, so a file that was written and read again equals its source. Metadata does not count. `==` compared identity before; use `equal?` for that. Hash keys and `uniq` still compare identity.
+
 ## [0.3.0] - 2026-12-24
 
 - Write palette PNGs with `color_type: :palette` for images of up to 256 colors.

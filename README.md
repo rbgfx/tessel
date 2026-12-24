@@ -89,6 +89,15 @@ facing_down = sprite.rotate(90)
 puts [facing_down.width, facing_down.height].inspect # => [16, 32]
 ~~~
 
+`==` compares the size and the pixels of two images, not their metadata. As hash
+keys and in `uniq`, images still compare by identity, because their pixels can
+change. Use `uniq(&:bytes)` to drop repeated pictures:
+
+~~~ruby
+puts Tessel.read("out.png") == image # => true
+puts [image, copy].uniq(&:bytes).length # => 1
+~~~
+
 `Tessel::Quantize.palette_for(images, colors:)` samples visible pixels from one
 image or an array of images and builds a deterministic median-cut RGB palette.
 `Quantize.quantize(image, palette:, dither:)` returns a binary string with one
