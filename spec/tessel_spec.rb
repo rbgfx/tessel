@@ -371,8 +371,8 @@ RSpec.describe Tessel do
     predictors = [->(*) { 0 }, ->(left, _, _) { left }, ->(_, up, _) { up }, ->(left, up, _) { (left + up) / 2 }, paeth]
     random = Random.new(7)
     [1, 3, 4, 8].each do |bpp|
-      row = random.bytes(bpp * 6).bytes
-      above = random.bytes(bpp * 6).bytes
+      # Close values make the distances of the Paeth predictor equal.
+      row, above = Array.new(2) { Array.new(bpp * 60 + 1) { |index| random.rand(index < bpp * 30 ? 256 : 4) } }
       [above, nil].each do |previous|
         predictors.each_with_index do |predictor, type|
           filtered = row.each_with_index.map do |value, index|

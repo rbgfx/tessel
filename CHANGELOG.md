@@ -5,6 +5,7 @@
 - Write the same pixels as a PNG file that is usually smaller with `color_type: :auto`, which chooses palette, gray, RGB, or RGBA output for each image.
 - Compare images by size and pixels with `==`, so a file that was written and read again equals its source. Metadata does not count. `==` compared identity before; use `equal?` for that. Hash keys and `uniq` still compare identity.
 - Speed up Floyd–Steinberg dithering, most of all of many images with one palette, such as the frames of an animation. The output is the same.
+- Speed up PNG output with `filter: :paeth`, up to twice as fast, and with `filter: :adaptive`, by about a third, without YJIT. The files are the same.
 - Speed up palette PNG output, and reading and writing of PNG images with repeated rows, such as screenshots.
 
 ## [0.3.0] - 2026-12-24

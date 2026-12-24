@@ -376,7 +376,7 @@ module Tessel
     module Filters
       module_function
 
-      # Sub, up, and the encoder's average treat a whole row as one integer with
+      # Sub, up, and the encoder's average and Paeth treat a whole row as one integer with
       # eight bits per byte, so a few operations replace a loop over the bytes.
       def unfilter(type, row, previous, bpp)
         raise DecodeError, "unknown PNG filter: #{type}" unless type.between?(0, 4)
@@ -402,7 +402,6 @@ module Tessel
       def filter(type, row, previous, bpp)
         raise ArgumentError, "unknown PNG filter: #{type}" unless type.between?(0, 4)
         return row.b if type.zero? || row.empty?
-        return filter_paeth(row, previous, bpp) if type == 4
 
         low, high = bit_masks(row.bytesize)
         value = to_integer(row)
@@ -412,6 +411,7 @@ module Tessel
         when 1 then left
         when 2 then up
         when 3 then (left & up) + (((left ^ up) >> 1) & low)
+        when 4 then predict_paeth(left, up, up >> (bpp * 8), row.bytesize)
         end
         to_row(subtract_bytes(value, predictor, low, high), row.bytesize)
       end
@@ -457,32 +457,31 @@ module Tessel
       end
       private_class_method :unfilter_paeth
 
-      def filter_paeth(row, previous, bpp)
-        output = row.bytes
-        bytes = Array.new(bpp, 0).concat(output)
-        prior = previous ? Array.new(bpp, 0).concat(previous.bytes) : Array.new(bytes.length, 0)
-        size = output.length
-        index = 0
-        while index < size
-          left = bytes[index]
-          up = prior[index + bpp]
-          upper_left = prior[index]
-          if up != upper_left
-            left_distance = up - upper_left
-            up_distance = left - upper_left
-            upper_left_distance = (left_distance + up_distance).abs
-            left_distance = left_distance.abs
-            up_distance = up_distance.abs
-            if left_distance > up_distance || left_distance > upper_left_distance
-              left = up_distance <= upper_left_distance ? up : upper_left
-            end
-          end
-          output[index] -= left
-          index += 1
+      # Predicts a whole row at once. Every byte gets a 16-bit lane, so that sums and comparisons fit.
+      def predict_paeth(left, up, upper_left, size)
+        half = (size + 1) / 2 * 16
+        lanes = ((1 << (half * 2)) - 1) / 0xffff
+        flags = lanes << 15
+        bytes = ((1 << half) - 1) / 0xffff * 255
+        left, up, upper_left = [left, up, upper_left].map { |row| (row & bytes) | ((row >> 8 & bytes) << half) }
+
+        # The flag of a lane stays set where first >= second.
+        at_least = ->(first, second) { ((first | flags) - second) & flags }
+        # Replaces the lanes of first that have a flag.
+        choose = ->(flagged, first, second) { first ^ ((first ^ second) & (flagged - (flagged >> 15))) }
+        distance = lambda do |first, second|
+          ordered = at_least.call(first, second)
+          choose.call(ordered, second, first) - choose.call(ordered, first, second)
         end
-        output.pack("C*")
+        left_distance = distance.call(up, upper_left)
+        up_distance = distance.call(left, upper_left)
+        upper_left_distance = distance.call(left + up, upper_left << 1)
+
+        nearest = choose.call(at_least.call(upper_left_distance, up_distance), upper_left, up)
+        nearest = choose.call(at_least.call(up_distance, left_distance) & at_least.call(upper_left_distance, left_distance), nearest, left)
+        (nearest & bytes) | ((nearest >> half) << 8)
       end
-      private_class_method :filter_paeth
+      private_class_method :predict_paeth
 
       def to_integer(row)
         row ? row.unpack1("H*").to_i(16) : 0
