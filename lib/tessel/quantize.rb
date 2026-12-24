@@ -82,7 +82,7 @@ module Tessel
         alpha = pixel & 255
         alpha.zero? ? 0 : colors[indices.getbyte(index)] | alpha
       end
-      Image.from_rgba(image.width, image.height, pixels.pack("N*"), metadata: image.metadata)
+      Image.from_rgba(image.width, image.height, pixels.pack("N*"), metadata: image.metadata, icc_profile: image.icc_profile)
     end
 
     # Colors in the same small cube share a short list of palette entries that can be closest.

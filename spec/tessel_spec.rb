@@ -327,6 +327,67 @@ RSpec.describe Tessel do
     expect([target[0, 1], target[1, 1]]).to eq([[100, 50, 25, 255], [100, 50, 25, 255]])
   end
 
+  describe "photo data in PNG files" do
+    def with_chunk(type, data, image = Tessel::Image.from_rgba(3, 2, (0..23).map { |value| value | 1 }.pack("C*")))
+      png = Tessel::PNG.encode(image)
+      chunk = "".b
+      Tessel::PNG::Chunk.write(chunk, type, data)
+      png.byteslice(0, 33) + chunk + png.byteslice(33..)
+    end
+
+    def exif(orientation, order = "n")
+      long = order == "n" ? "N" : "V"
+      header = order == "n" ? "MM\0*" : "II*\0"
+      header.b + [8].pack(long) + [2].pack(order) + [0x10f, 2, 1, 0].pack("#{order}2#{long}2") + [0x112, 3, 1, orientation, 0].pack("#{order}2#{long}#{order}2")
+    end
+
+    it "turns an image upright by its Exif orientation" do
+      sizes = { 1 => [3, 2], 2 => [3, 2], 3 => [3, 2], 4 => [3, 2], 5 => [2, 3], 6 => [2, 3], 7 => [2, 3], 8 => [2, 3] }
+      # The first stored pixel, seen upright.
+      corners = { 1 => [0, 0], 2 => [2, 0], 3 => [2, 1], 4 => [0, 1], 5 => [0, 0], 6 => [1, 0], 7 => [1, 2], 8 => [0, 2] }
+      %w[n v].product((1..8).to_a) do |order, orientation|
+        image = Tessel.decode(with_chunk("eXIf", exif(orientation, order)))
+        upright = image.upright
+
+        expect([image.width, image.height, image.orientation]).to eq([3, 2, orientation])
+        expect([upright.width, upright.height, upright.orientation]).to eq([*sizes[orientation], 1])
+        expect(upright[*corners[orientation]]).to eq(image[0, 0])
+        expect(Tessel.decode(Tessel::PNG.encode(upright)).upright).to eq(upright)
+      end
+    end
+
+    it "ignores broken Exif data" do
+      ["", "MM\0*", "MM\0*\xFF\xFF\xFF\xFF", exif(9), exif(6).byteslice(0, 30), "none"].each do |data|
+        expect(Tessel.decode(with_chunk("eXIf", data)).orientation).to eq(1)
+      end
+      expect(Tessel::Image.new(1, 1).orientation).to eq(1)
+    end
+
+    it "keeps an RGB color profile" do
+      profile = "\0".b * 12 + "mntrRGB XYZ " + "\1".b * 100
+      image = Tessel.decode(with_chunk("iCCP", "Display P3\0\0".b + Zlib.deflate(profile)))
+
+      copies = [image, image.dup, image.crop(0, 0, 1, 1), image.flip_vertical, image.flip_horizontal, image.rotate(90), image.scale_nearest(2, 2), Tessel::Quantize.remap(image)]
+      expect(copies.map(&:icc_profile)).to all(eq(profile))
+      %i[rgba rgb palette auto].each { |type| expect(Tessel.decode(Tessel::PNG.encode(image, color_type: type)).icc_profile).to eq(profile) }
+      expect(Tessel::PNG.encode(image, color_type: :gray)).not_to include("iCCP")
+      expect(Tessel::PNG.encode(image, icc_profile: nil)).not_to include("iCCP")
+    end
+
+    it "writes gray pixels with a color profile as RGB" do
+      image = Tessel::Image.from_rgba(300, 1, Array.new(300) { |x| [x % 256] * 3 + [255 - x / 256] }.flatten.pack("C*"))
+      image.icc_profile = "\0".b * 16 + "RGB "
+      expect(Tessel::PNG.encode(image, color_type: :auto).getbyte(25)).to eq(6)
+    end
+
+    it "reads images whose color profile is broken, too large, or gray" do
+      gray = "\0".b * 16 + "GRAY"
+      ["", "name", "name\0\0broken", "name\0\1", "name\0\0".b + Zlib.deflate(gray), "name\0\0".b + Zlib.deflate("RGB " * 300_000)].each do |data|
+        expect(Tessel.decode(with_chunk("iCCP", data)).icc_profile).to be_nil
+      end
+    end
+  end
+
   it "mirrors and turns an image without changing its pixels or metadata" do
     letters = ->(image) { image.bytes.unpack("a4" * image.width * image.height).map { |pixel| pixel[0] }.each_slice(image.width).map(&:join) }
     image = described_class::Image.from_rgba(3, 2, %w[A B C D E F].map { |letter| "#{letter}bc\x80" }.join.b, metadata: { "Title" => "letters" })

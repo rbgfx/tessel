@@ -86,6 +86,7 @@ module Tessel
 
   class Image
     attr_reader :width, :height, :metadata
+    attr_accessor :icc_profile
 
     def initialize(width, height, fill: [0, 0, 0, 0], metadata: {})
       @width = Integer(width)
@@ -96,7 +97,7 @@ module Tessel
       @metadata = metadata.transform_keys(&:to_s).transform_values(&:to_s)
     end
 
-    def self.from_rgba(width, height, bytes, metadata: {})
+    def self.from_rgba(width, height, bytes, metadata: {}, icc_profile: nil)
       width = Integer(width)
       height = Integer(height)
       raise ArgumentError, "width and height must be non-negative" if width.negative? || height.negative?
@@ -109,6 +110,7 @@ module Tessel
       image.instance_variable_set(:@height, height)
       image.instance_variable_set(:@data, bytes.dup)
       image.instance_variable_set(:@metadata, metadata.transform_keys(&:to_s).transform_values(&:to_s))
+      image.icc_profile = icc_profile
       image
     end
 
@@ -244,6 +246,7 @@ module Tessel
     def crop(x, y, width, height)
       result = Image.new(width, height)
       result.blit(self, 0, 0, sx: x, sy: y, w: width, h: height, blend: :copy)
+      result.icc_profile = @icc_profile
       result
     end
 
@@ -252,11 +255,12 @@ module Tessel
       (0...@height).each do |y|
         result.instance_variable_get(:@data)[y * @width * 4, @width * 4] = @data.byteslice((@height - y - 1) * @width * 4, @width * 4)
       end
+      result.icc_profile = @icc_profile
       result
     end
 
     def flip_horizontal
-      Image.from_rgba(@width, @height, pixel_rows.map { |row| row.reverse.pack("L*") }.join, metadata: @metadata)
+      Image.from_rgba(@width, @height, pixel_rows.map { |row| row.reverse.pack("L*") }.join, metadata: @metadata, icc_profile: @icc_profile)
     end
 
     # Turns the image clockwise.
@@ -265,9 +269,28 @@ module Tessel
 
       case degrees % 360
       when 0 then dup
-      when 90 then Image.from_rgba(@height, @width, pixel_rows.reverse.transpose.map { |row| row.pack("L*") }.join, metadata: @metadata)
-      when 180 then Image.from_rgba(@width, @height, @data.unpack("L*").reverse.pack("L*"), metadata: @metadata)
-      else Image.from_rgba(@height, @width, pixel_rows.transpose.reverse.map { |row| row.pack("L*") }.join, metadata: @metadata)
+      when 90 then Image.from_rgba(@height, @width, pixel_rows.reverse.transpose.map { |row| row.pack("L*") }.join, metadata: @metadata, icc_profile: @icc_profile)
+      when 180 then Image.from_rgba(@width, @height, @data.unpack("L*").reverse.pack("L*"), metadata: @metadata, icc_profile: @icc_profile)
+      else Image.from_rgba(@height, @width, pixel_rows.transpose.reverse.map { |row| row.pack("L*") }.join, metadata: @metadata, icc_profile: @icc_profile)
+      end
+    end
+
+    # The Exif orientation of the file, from 1 to 8. The pixels stay as stored, and 1 means upright.
+    def orientation
+      @orientation || 1
+    end
+
+    # Turns and flips the image as its orientation says, which is how viewers and browsers show it.
+    def upright
+      case orientation
+      when 2 then flip_horizontal
+      when 3 then rotate(180)
+      when 4 then flip_vertical
+      when 5 then flip_horizontal.rotate(270)
+      when 6 then rotate(90)
+      when 7 then flip_horizontal.rotate(90)
+      when 8 then rotate(270)
+      else dup
       end
     end
 
@@ -282,7 +305,7 @@ module Tessel
         pixels = @data.byteslice(source_y * @width * 4, @width * 4).unpack("L*")
         columns.map { |source_x| pixels[source_x] }.pack("L*") * repeats.length
       end
-      Image.from_rgba(width, height, rows.join, metadata: @metadata)
+      Image.from_rgba(width, height, rows.join, metadata: @metadata, icc_profile: @icc_profile)
     end
 
     def to_rgb_bytes
@@ -520,10 +543,10 @@ module Tessel
 
       module_function
 
-      def encode(image, color_type: :rgba, filter: :none, level: Zlib::DEFAULT_COMPRESSION, metadata: image.metadata)
+      def encode(image, color_type: :rgba, filter: :none, level: Zlib::DEFAULT_COMPRESSION, metadata: image.metadata, icc_profile: image.icc_profile)
         raise TypeError, "image must be a Tessel::Image" unless image.is_a?(Image)
         raise ArgumentError, "PNG dimensions must be positive" unless image.width.positive? && image.height.positive?
-        color_type = lossless_color_type(image) if color_type.to_sym == :auto
+        color_type = lossless_color_type(image, icc_profile) if color_type.to_sym == :auto
         type = { grayscale: 0, gray: 0, rgb: 2, palette: 3, gray_alpha: 4, rgba: 6 }.fetch(color_type.to_sym) { raise UnsupportedError, "unsupported PNG color type" }
         kinds = FILTERS.fetch(filter.to_sym) { raise ArgumentError, "unknown PNG filter: #{filter}" }
         raw = "".b
@@ -547,6 +570,7 @@ module Tessel
 
         output = SIGNATURE.dup
         Chunk.write(output, "IHDR", [image.width, image.height, bit_depth || 8, type, 0, 0, 0].pack("N2C5"))
+        Chunk.write(output, "iCCP", "ICC Profile\0\0".b + Zlib::Deflate.deflate(icc_profile)) if icc_profile && ![0, 4].include?(type)
         write_metadata(output, metadata)
         write_palette(output, colors) if colors
         Chunk.write(output, "IDAT", Zlib::Deflate.deflate(raw, level))
@@ -555,10 +579,11 @@ module Tessel
       end
 
       # Gray images with more than 16 shades need no palette, because each shade already fits in a byte.
-      def lossless_color_type(image)
+      # An RGB color profile does not fit a gray PNG file.
+      def lossless_color_type(image, icc_profile)
         colors = image.bytes.unpack("N*").uniq
         opaque = colors.all? { |color| color & 255 == 255 }
-        gray = colors.all? { |color| color >> 8 == (color >> 24) * 0x10101 }
+        gray = !icc_profile && colors.all? { |color| color >> 8 == (color >> 24) * 0x10101 }
         return :palette if colors.length <= (gray && opaque ? 16 : 256)
 
         gray ? (opaque ? :gray : :gray_alpha) : (opaque ? :rgb : :rgba)
@@ -785,7 +810,9 @@ module Tessel
             end
           end
         end
-        Image.from_rgba(width, height, rgba, metadata: parse_metadata(chunks, max_metadata_bytes))
+        image = Image.from_rgba(width, height, rgba, metadata: parse_metadata(chunks, max_metadata_bytes), icc_profile: parse_icc_profile(chunks, max_metadata_bytes))
+        image.instance_variable_set(:@orientation, parse_orientation(chunks))
+        image
       end
       private_class_method :parse
 
@@ -871,6 +898,30 @@ module Tessel
         end
       end
       private_class_method :parse_metadata
+
+      # A broken, large, or gray profile is ignored, because the pixels are readable without it.
+      def parse_icc_profile(chunks, limit)
+        data = chunks.find { |type, _| type == "iCCP" }&.last
+        compressed = data&.split("\0", 2)&.last
+        return unless compressed&.start_with?("\0")
+
+        profile = inflate_metadata(compressed.byteslice(1..), limit)
+        profile if profile.byteslice(16, 4) == "RGB "
+      rescue LimitError, Zlib::Error
+        nil
+      end
+      private_class_method :parse_icc_profile
+
+      def parse_orientation(chunks)
+        exif = chunks.find { |type, _| type == "eXIf" }&.last
+        short, long = { "II*\0" => %w[v V], "MM\0*" => %w[n N] }[exif&.byteslice(0, 4)]
+        start = exif.byteslice(4, 4).unpack1(long) if short
+        count = exif.byteslice(start, 2)&.unpack1(short) if start
+        entry = (exif.byteslice(start + 2, count * 12) || "").unpack("a12" * count).find { |field| field.unpack1(short) == 0x112 } if count
+        value = entry&.byteslice(8, 2)&.unpack1(short)
+        value if value&.between?(1, 8)
+      end
+      private_class_method :parse_orientation
 
       def inflate_metadata(data, limit)
         output = "".b

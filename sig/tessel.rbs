@@ -2,6 +2,9 @@ module Tessel
   VERSION: String
 
   class Image
+    attr_accessor icc_profile: String?
+    def orientation: () -> Integer
+    def upright: () -> Image
     def ==: (untyped other) -> bool
     def flip_horizontal: () -> Image
     def rotate: (Numeric degrees) -> Image

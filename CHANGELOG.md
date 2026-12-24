@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Keep the RGB color profile of PNG files in `Image#icc_profile`, and write it to PNG files. Screenshots from a Mac and photos in Display P3 looked duller after they were written again. Pass `icc_profile: nil` to `write` to leave it out.
+- Read the orientation of photos with `Image#orientation`, and turn a photo upright with `Image#upright`. A phone photo that was converted to PNG lay on its side after it was written again.
 - Write the same pixels as a PNG file that is usually smaller with `color_type: :auto`, which chooses palette, gray, RGB, or RGBA output for each image.
 - Compare images by size and pixels with `==`, so a file that was written and read again equals its source. Metadata does not count. `==` compared identity before; use `equal?` for that. Hash keys and `uniq` still compare identity.
 - Speed up Floyd–Steinberg dithering, most of all of many images with one palette, such as the frames of an animation. The output is the same.
