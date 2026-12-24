@@ -25,6 +25,24 @@ RSpec.describe Tessel do
     end
   end
 
+  it "picks the PNG color type that keeps every pixel" do
+    image = ->(width, height, &pixel) { Tessel::Image.from_rgba(width, height, Array.new(width * height, &pixel).flatten.pack("C*")) }
+    expected = {
+      image.call(9, 3) { |index| [index % 2 * 255] * 3 + [255] } => [1, 3],
+      image.call(16, 16) { |index| [index, 0, 0, 255 - index] } => [8, 3],
+      image.call(16, 16) { |index| [index, index, index, 255] } => [8, 0],
+      image.call(32, 16) { |index| [index / 2, index / 2, index / 2, 255 - index % 2] } => [8, 4],
+      image.call(32, 16) { |index| [index / 2, index % 2, 0, 255] } => [8, 2],
+      image.call(32, 16) { |index| [index / 2, 0, 0, index % 2] } => [8, 6]
+    }
+
+    expected.each do |source, header|
+      encoded = Tessel::PNG.encode(source, color_type: :auto)
+      expect(encoded.byteslice(24, 2).bytes).to eq(header)
+      expect(Tessel.decode(encoded)).to eq(source)
+    end
+  end
+
   it "describes an image without its pixels" do
     expect(Tessel::Image.new(320, 180).inspect).to eq("#<Tessel::Image 320x180>")
   end

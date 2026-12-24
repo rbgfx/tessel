@@ -524,6 +524,7 @@ module Tessel
       def encode(image, color_type: :rgba, filter: :none, level: Zlib::DEFAULT_COMPRESSION, metadata: image.metadata)
         raise TypeError, "image must be a Tessel::Image" unless image.is_a?(Image)
         raise ArgumentError, "PNG dimensions must be positive" unless image.width.positive? && image.height.positive?
+        color_type = lossless_color_type(image) if color_type.to_sym == :auto
         type = { grayscale: 0, gray: 0, rgb: 2, palette: 3, gray_alpha: 4, rgba: 6 }.fetch(color_type.to_sym) { raise UnsupportedError, "unsupported PNG color type" }
         kinds = FILTERS.fetch(filter.to_sym) { raise ArgumentError, "unknown PNG filter: #{filter}" }
         raw = "".b
@@ -553,6 +554,17 @@ module Tessel
         Chunk.write(output, "IEND", "")
         output
       end
+
+      # Gray images with more than 16 shades need no palette, because each shade already fits in a byte.
+      def lossless_color_type(image)
+        colors = image.bytes.unpack("N*").uniq
+        opaque = colors.all? { |color| color & 255 == 255 }
+        gray = colors.all? { |color| color >> 8 == (color >> 24) * 0x10101 }
+        return :palette if colors.length <= (gray && opaque ? 16 : 256)
+
+        gray ? (opaque ? :gray : :gray_alpha) : (opaque ? :rgb : :rgba)
+      end
+      private_class_method :lossless_color_type
 
       def choose_filter(kinds, row, previous, channels)
         # Up and Paeth turn a repeated row into zeros, and adaptive output cannot beat that.

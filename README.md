@@ -107,10 +107,19 @@ palette generation. `Quantize.remap` takes the same options and returns an image
 that uses only the palette colors and keeps its alpha. `fixed_palette` returns the 6×6×6 color cube plus 40 gray
 levels; `web_safe_palette` returns the 216 web-safe colors.
 
-Save an image of up to 256 colors as an indexed PNG with `color_type: :palette`.
-No color or alpha value is lost, and the file is usually much smaller. Reduce
-larger images first. Each distinct pair of color and alpha counts as one color,
-so leave room for transparent pixels:
+PNG files for publishing are usually smaller with `color_type: :auto`. It looks
+at the pixels and writes a palette for up to 256 colors, gray for images without
+color, and otherwise RGB, or RGBA when the image is translucent. No pixel
+changes. The default is always RGBA, which is the fastest to write and read:
+
+~~~ruby
+image.write("published.png", color_type: :auto)
+~~~
+
+`color_type: :palette` always writes a palette and raises an error for more than
+256 colors. Reduce larger images first, which makes a screenshot about half as
+large but changes some colors. Each distinct pair of color and alpha counts as
+one color, so leave room for transparent pixels:
 
 ~~~ruby
 Tessel::Quantize.remap(image, colors: 255, dither: :floyd_steinberg)
