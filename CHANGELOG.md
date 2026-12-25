@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] - 2026-12-25
 
 - Read JPEG files, baseline and progressive, with any sampling factors, in gray, color, or CMYK. `orientation`, `upright`, and `icc_profile` work as for PNG files. The pixels are the same as those of libjpeg.
 - Write JPEG files with `image.write("photo.jpg", quality: 90, background: "#ffffff")`. The files are the same as those of cjpeg.
