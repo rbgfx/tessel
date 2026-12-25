@@ -940,6 +940,8 @@ module Tessel
           (0...data.bytesize).step(1024) { |offset| inflater.inflate(data.byteslice(offset, 1024), &append) }
           inflater.finish(&append)
         ensure
+          # Closing a stream that has not ended prints a warning with -w.
+          inflater.reset
           inflater.close
         end
         output
