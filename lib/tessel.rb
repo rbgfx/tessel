@@ -1056,6 +1056,7 @@ module Tessel
 
     def decode(bytes, max_pixels: 16384 * 16384)
       bytes = String(bytes).b
+      bytes = widen_header(bytes) if bytes.start_with?("BM") && bytes.byteslice(14, 4) == "\x0C\0\0\0".b
       raise DecodeError, "invalid BMP" unless bytes.start_with?("BM") && bytes.bytesize >= 54
       offset = bytes.byteslice(10, 4).unpack1("L<")
       header_size = bytes.byteslice(14, 4).unpack1("L<")
@@ -1104,6 +1105,17 @@ module Tessel
       raise e if e.is_a?(Tessel::Error) || e.is_a?(ArgumentError)
       raise DecodeError, "invalid BMP: #{e.message}"
     end
+
+    # Rewrites the short OS/2 header, whose palette has three bytes per color, as the usual one.
+    def widen_header(bytes)
+      offset, _, width, height, planes, depth = bytes.unpack("@10L<L<S<4")
+      raise DecodeError, "invalid BMP" unless depth && offset.between?(26, bytes.bytesize)
+
+      colors = depth <= 8 ? bytes.byteslice(26, [3 << depth, offset - 26].min).scan(/.../mn) : []
+      info = [40, width, height, planes, depth, 0, 0, 0, 0, colors.length, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
+      "BM".b + [0, 0, 54 + colors.length * 4].pack("L<3") + info + colors.map { |color| color + "\0" }.join + bytes.byteslice(offset..)
+    end
+    private_class_method :widen_header
 
     def palette(bytes, header_size, depth, offset)
       count = bytes.byteslice(46, 4).unpack1("L<")
@@ -1166,8 +1178,9 @@ module Tessel
         else
           run = depth == 4 ? ([value >> 4, value & 15] * ((count + 1) / 2)).first(count).pack("C*") : value.chr * count
         end
-        raise DecodeError, "BMP pixel run exceeds the row" if x + count > width
-        rows[y * width + x, count] = run
+        # Some programs round the length of a run up, so it can end outside of the row.
+        visible = [count, width - x].min
+        rows[y * width + x, visible] = run.byteslice(0, visible) if visible.positive?
         x += count
       end
       rows

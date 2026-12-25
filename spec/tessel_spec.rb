@@ -184,6 +184,21 @@ RSpec.describe Tessel do
     expect { Tessel.decode(high_color.call(3, [0] * 4, [0xf0f0, 0x0f00, 0xf])) }.to raise_error(Tessel::UnsupportedError, /masks/)
   end
 
+  it "reads BMP files with the short OS/2 header" do
+    short = lambda do |depth, colors, rows|
+      ["BM", 0, 0, 26 + colors.length, 12, 3, 2, 1, depth].pack("a2L<4S<4") + colors.pack("C*") + rows.pack("C*")
+    end
+    # The colors and the rows of 24-bit files are stored as blue, green, and red.
+    palette = Tessel.decode(short.call(8, [0, 0, 255, 0, 255, 0], [1, 1, 0, 0, 0, 1, 0, 0]))
+    expect([palette[0, 0], palette[1, 0], palette[2, 1]]).to eq([[255, 0, 0, 255], [0, 255, 0, 255], [255, 0, 0, 255]])
+    direct = Tessel.decode(short.call(24, [], [0, 0, 9] * 3 + [0] * 3 + [7, 8, 9] * 3 + [0] * 3))
+    expect([direct[0, 0], direct[2, 1]]).to eq([[9, 8, 7, 255], [9, 0, 0, 255]])
+
+    [short.call(8, [], [0] * 8), short.call(24, [], [0] * 20), short.call(24, [], []).byteslice(0, 20)].each do |broken|
+      expect { Tessel.decode(broken) }.to raise_error(Tessel::DecodeError)
+    end
+  end
+
   it "reads run-length encoded BMP files" do
     compressed = lambda do |depth, bytes, height: 3|
       info = [40, 5, height, 1, depth, depth == 8 ? 1 : 2, bytes.length, 0, 0, 4, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
@@ -199,10 +214,11 @@ RSpec.describe Tessel do
     rle4 = [5, 0x12, 0, 0, 0, 5, 0x32, 0x10, 0x30, 0, 0, 0, 3, 0x33, 0, 0]
     expect(indexes.call(compressed.call(4, rle4))).to eq([[3, 3, 3, 0, 0], [3, 2, 1, 0, 3], [1, 2, 1, 2, 1]])
 
-    expect { Tessel.decode(compressed.call(8, [6, 1, 0, 1])) }.to raise_error(Tessel::DecodeError, /run exceeds/)
     [[], [5], [5, 1], [0, 5, 1], [0, 2, 1]].each do |bytes|
       expect { Tessel.decode(compressed.call(8, bytes)) }.to raise_error(Tessel::DecodeError, /truncated/)
     end
+    # Pixels after the end of a row are not drawn.
+    expect(indexes.call(compressed.call(4, [6, 0x12, 0, 0, 0, 6, 0x32, 0x10, 0x33, 0, 0, 0, 5, 0x33, 2, 0x11, 0, 1]))).to eq([[3, 3, 3, 3, 3], [3, 2, 1, 0, 3], [1, 2, 1, 2, 1]])
     expect { Tessel.decode(compressed.call(8, rle8, height: -3)) }.to raise_error(Tessel::DecodeError, /bottom-up/)
   end
 
