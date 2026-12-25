@@ -19,6 +19,7 @@ Tessel is the shared pixel layer for the rbgfx ecosystem. It reads and writes co
 
 - PNG decoding and encoding, including filters, Adam7 interlace, palettes, and
   text metadata, color profiles, and photo orientation.
+- JPEG input, baseline and progressive, with the same pixels as libjpeg.
 - PPM (P3/P6) input and output.
 - BMP input (1, 4, 8, 16, 24, and 32-bit, including run-length encoding and color masks)
   and 32-bit output.
@@ -137,6 +138,10 @@ Tessel::Quantize.remap(page).write("flat.png", color_type: :palette)
 
 ### Photos and color profiles
 
+`Tessel.read` opens JPEG files too. It is pure Ruby, so a photo of 12 megapixels
+takes about 7 seconds, or 20 seconds when it is progressive. `ruby --yjit` needs
+about a third of that. Tessel does not write JPEG files.
+
 Phones store many photos sideways and note in the Exif data how to turn them. PNG
 files converted from such photos keep that note, and viewers and browsers follow
 it. `Tessel.read` returns the pixels as stored, and `upright` turns them:
@@ -150,7 +155,9 @@ Tessel writes have no Exif data, so turn a photo upright before you write it.
 
 Screenshots from a Mac and photos from a phone often have a color profile, such as
 Display P3. Tessel does not convert colors. It keeps an RGB profile in
-`icc_profile` and writes it to PNG files, so the colors look the same. Pass
+`icc_profile` and writes it to PNG files, so the colors look the same. JPEG files
+for print hold inks (CMYK), which Tessel turns into RGB without a profile, so their
+colors are only close. Pass
 `icc_profile: nil` to leave it out:
 
 ~~~ruby

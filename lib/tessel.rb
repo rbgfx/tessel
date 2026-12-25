@@ -70,6 +70,20 @@ module Tessel
     end
   end
 
+  module Exif
+    module_function
+
+    def orientation(exif)
+      short, long = { "II*\0" => %w[v V], "MM\0*" => %w[n N] }[exif&.byteslice(0, 4)]
+      start = exif.byteslice(4, 4).unpack1(long) if short
+      count = exif.byteslice(start, 2)&.unpack1(short) if start
+      entry = (exif.byteslice(start + 2, count * 12) || "").unpack("a12" * count).find { |field| field.unpack1(short) == 0x112 } if count
+      value = entry&.byteslice(8, 2)&.unpack1(short)
+      value if value&.between?(1, 8)
+    end
+  end
+  private_constant :Exif
+
   module Pixels
     module_function
 
@@ -388,6 +402,7 @@ module Tessel
     return PNG.decode(bytes, **options) if bytes.start_with?(SIGNATURE)
     return PPM.decode(bytes, **options) if bytes.start_with?("P3", "P6")
     return BMP.decode(bytes, **options) if bytes.start_with?("BM")
+    return JPEG.decode(bytes, **options) if bytes.start_with?("\xFF\xD8\xFF".b)
 
     raise UnsupportedError, "unknown image format"
   end
@@ -398,6 +413,7 @@ module Tessel
 end
 
 require_relative "tessel/quantize"
+require_relative "tessel/jpeg"
 
 module Tessel
   module PNG
@@ -828,7 +844,7 @@ module Tessel
           end
         end
         image = Image.from_rgba(width, height, rgba, metadata: parse_metadata(chunks, max_metadata_bytes), icc_profile: parse_icc_profile(chunks, max_metadata_bytes))
-        image.instance_variable_set(:@orientation, parse_orientation(chunks))
+        image.instance_variable_set(:@orientation, Exif.orientation(chunks.find { |type, _| type == "eXIf" }&.last))
         image
       end
       private_class_method :parse
@@ -928,17 +944,6 @@ module Tessel
         nil
       end
       private_class_method :parse_icc_profile
-
-      def parse_orientation(chunks)
-        exif = chunks.find { |type, _| type == "eXIf" }&.last
-        short, long = { "II*\0" => %w[v V], "MM\0*" => %w[n N] }[exif&.byteslice(0, 4)]
-        start = exif.byteslice(4, 4).unpack1(long) if short
-        count = exif.byteslice(start, 2)&.unpack1(short) if start
-        entry = (exif.byteslice(start + 2, count * 12) || "").unpack("a12" * count).find { |field| field.unpack1(short) == 0x112 } if count
-        value = entry&.byteslice(8, 2)&.unpack1(short)
-        value if value&.between?(1, 8)
-      end
-      private_class_method :parse_orientation
 
       def inflate_metadata(data, limit)
         output = "".b

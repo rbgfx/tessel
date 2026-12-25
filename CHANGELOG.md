@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Read JPEG files, baseline and progressive, with any sampling factors, in gray, color, or CMYK. `orientation`, `upright`, and `icc_profile` work as for PNG files. The pixels are the same as those of libjpeg.
+
 ## [0.4.1] - 2026-12-25
 
 - Read BMP files with the short OS/2 header, and run-length encoded files whose runs end after the last pixel of a row. They raised an error.

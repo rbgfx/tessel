@@ -631,6 +631,51 @@ RSpec.describe Tessel do
     end
   end
 
+  describe "JPEG files" do
+    fixtures = JSON.parse(File.read(File.join(__dir__, "fixtures/jpeg.json")))
+
+    def jpeg(name)
+      JSON.parse(File.read(File.join(__dir__, "fixtures/jpeg.json"))).dig(name, "data").unpack1("m0")
+    end
+
+    def with_segment(marker, content, name = "35x18_420_base")
+      jpeg(name).sub("\xFF\xD8".b) { "\xFF\xD8\xFF".b + [marker, content.bytesize + 2].pack("Cn") + content.b }
+    end
+
+    fixtures.each do |name, fixture|
+      it "decodes #{name} to the pixels of libjpeg" do
+        image = Tessel.decode(jpeg(name))
+        expect([image.width, image.height]).to eq(fixture["size"])
+        expect(Digest::SHA256.hexdigest(image.to_rgb_bytes)).to eq(fixture["sha256"])
+        expect(image[0, 0][3]).to eq(255)
+      end
+    end
+
+    it "reads the orientation and the color profile" do
+      exif = "Exif\0\0MM\0*".b + [8, 1, 0x112, 3, 1, 6, 0].pack("NnnnNnn")
+      expect(Tessel.decode(with_segment(0xE1, exif)).upright.then { |image| [image.width, image.height] }).to eq([18, 35])
+
+      profile = "#{"\0" * 16}RGB #{"x" * 10}"
+      expect(Tessel.decode(with_segment(0xE2, "ICC_PROFILE\0\1\1#{profile}")).icc_profile).to eq(profile.b)
+      expect(Tessel.decode(jpeg("35x18_420_base")).icc_profile).to be_nil
+    end
+
+    it "names what is wrong with a file" do
+      base = jpeg("35x18_420_base")
+      frame = base.index("\xFF\xC0".b)
+      expect { Tessel.decode(base, max_pixels: 629) }.to raise_error(Tessel::LimitError)
+      expect { Tessel.decode(base.byteslice(0, base.bytesize - 60)) }.to raise_error(Tessel::DecodeError, /truncated/)
+      expect { Tessel.decode(base.byteslice(0, frame)) }.to raise_error(Tessel::DecodeError, /no image data/)
+      expect { Tessel.decode(with_segment(0xDD, "")) }.to raise_error(Tessel::DecodeError, /restart interval/)
+      arithmetic = base.dup.tap { |bytes| bytes.setbyte(frame + 1, 0xC9) }
+      expect { Tessel.decode(arithmetic) }.to raise_error(Tessel::UnsupportedError, /arithmetic coding/)
+      huge = base.dup.tap { |bytes| bytes[frame + 5, 4] = [16_000, 16_000].pack("nn") }
+      expect { Tessel.decode(huge) }.to raise_error(Tessel::DecodeError, /truncated/)
+      scan = jpeg("35x18_gray_base").then { |bytes| bytes.byteslice(bytes.index("\xFF\xDA".b)..-3) }
+      expect { Tessel.decode(jpeg("35x18_gray_base").delete_suffix("\xFF\xD9".b) + scan * 500) }.to raise_error(Tessel::LimitError, /500 scans/)
+    end
+  end
+
   it "refuses palette PNG output for more than 256 colors" do
     image = Tessel::Image.from_rgba(257, 1, Array.new(257) { |i| [i % 256, i / 256, 0, 255] }.flatten.pack("C*"))
     expect { Tessel::PNG.encode(image, color_type: :palette) }.to raise_error(Tessel::UnsupportedError, /256 colors.* 257 pairs/)
