@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Accept the CSS color names, such as `"tomato"` or `"transparent"`, wherever a color is expected. Names of four letters, such as `"blue"`, were read as four channel values and gave an unrelated color.
 - Keep the RGB color profile of PNG files in `Image#icc_profile`, and write it to PNG files. Screenshots from a Mac and photos in Display P3 looked duller after they were written again. Pass `icc_profile: nil` to `write` to leave it out.
 - Read the orientation of photos with `Image#orientation`, and turn a photo upright with `Image#upright`. A phone photo that was converted to PNG lay on its side after it was written again.
 - Write the same pixels as a PNG file that is usually smaller with `color_type: :auto`, which chooses palette, gray, RGB, or RGBA output for each image.

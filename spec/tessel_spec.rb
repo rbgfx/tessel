@@ -91,6 +91,9 @@ RSpec.describe Tessel do
   it "expands short hex colors" do
     expect(Tessel::Color.pack("#fa0").bytes).to eq([255, 170, 0, 255])
     expect(Tessel::Color.pack("#fa08").bytes).to eq([255, 170, 0, 136])
+    expect(%w[tomato blue Transparent].map { |name| Tessel::Color.pack(name).bytes }).to eq([[255, 99, 71, 255], [0, 0, 255, 255], [0, 0, 0, 0]])
+    expect(Tessel::Color.pack("blue".b).bytes).to eq([98, 108, 117, 101])
+    %w[bleu tomatoe].each { |name| expect { Tessel::Color.pack(name) }.to raise_error(ArgumentError, /CSS name such as tomato, got "#{name}"/) }
     expect { Tessel::Color.pack("#fa") }.to raise_error(ArgumentError, /#rgb/)
   end
 

@@ -3,6 +3,7 @@
 require "zlib"
 
 require_relative "tessel/version"
+require_relative "tessel/named_colors"
 
 module Tessel
   SIGNATURE = "\x89PNG\r\n\x1a\n".b.freeze
@@ -26,13 +27,18 @@ module Tessel
     def pack(value)
       bytes = case value
       when String
-        # "#abc" is text, but a packed color may also start with 0x23.
-        if value.bytesize == 4 && (value.encoding == Encoding::BINARY || !value.start_with?("#"))
+        binary = value.encoding == Encoding::BINARY
+        if !binary && !value.start_with?("#") && (named = NAMED[value.downcase])
+          return named
+        end
+
+        # "#abc" and "blue" are text, but the bytes of a packed color may look like them.
+        if value.bytesize == 4 && (binary || !value.match?(/\A(?:#|[a-z]{4}\z)/i))
           value.bytes
         else
         hex = value.delete_prefix("#")
         hex = hex.gsub(/./) { |digit| digit * 2 } if value.start_with?("#") && hex.length.between?(3, 4)
-        raise ArgumentError, "color must be #rgb, #rgba, #rrggbb, or #rrggbbaa" unless [6, 8].include?(hex.length) && hex.match?(/\A[0-9a-fA-F]+\z/)
+        raise ArgumentError, "color must be #rgb, #rgba, #rrggbb, #rrggbbaa, or a CSS name such as tomato, got #{value.inspect}" unless [6, 8].include?(hex.length) && hex.match?(/\A[0-9a-fA-F]+\z/)
 
         hex.scan(/../).map { |part| part.to_i(16) }
         end
