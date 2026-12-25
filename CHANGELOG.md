@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.1] - 2026-12-25
 
 - Read BMP files with the short OS/2 header, and run-length encoded files whose runs end after the last pixel of a row. They raised an error.
 - Speed up `blit_mask`, which draws the text of Glyphic: text of 32 pixels takes about 40% less time and large text less than half. The result is the same.
