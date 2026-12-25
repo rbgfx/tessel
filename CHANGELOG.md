@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-25
 
 - Accept the CSS color names, such as `"tomato"` or `"transparent"`, wherever a color is expected. Names of four letters, such as `"blue"`, were read as four channel values and gave an unrelated color.
 - Keep the RGB color profile of PNG files in `Image#icc_profile`, and write it to PNG files. Screenshots from a Mac and photos in Display P3 looked duller after they were written again. Pass `icc_profile: nil` to `write` to leave it out.
