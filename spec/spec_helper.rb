@@ -2,6 +2,7 @@
 
 require "digest"
 require "json"
+require "tmpdir"
 require "tessel"
 
 RSpec.configure do |config|

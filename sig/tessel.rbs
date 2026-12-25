@@ -10,6 +10,11 @@ module Tessel
     def rotate: (Numeric degrees) -> Image
   end
 
+  module JPEG
+    def self.encode: (Image, ?quality: Integer, ?background: untyped, ?icc_profile: String?) -> String
+    def self.decode: (String, ?max_pixels: Integer) -> Image
+  end
+
   module Quantize
     def self.palette_for: (Image | Array[Image], ?colors: Integer, ?sample_limit: Integer) -> Array[[Integer, Integer, Integer]]
     def self.remap: (Image, ?colors: Integer, ?palette: Array[[Integer, Integer, Integer]]?, ?dither: Symbol, ?serpentine: bool) -> Image

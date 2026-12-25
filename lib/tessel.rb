@@ -350,6 +350,7 @@ module Tessel
       when ".png" then File.binwrite(filename, PNG.encode(self, **options))
       when ".ppm", ".pnm" then File.binwrite(filename, PPM.encode(self, **options))
       when ".bmp" then File.binwrite(filename, BMP.encode(self, **options))
+      when ".jpg", ".jpeg" then File.binwrite(filename, JPEG.encode(self, **options))
       else raise UnsupportedError, "unknown image format: #{filename}"
       end
       filename

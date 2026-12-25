@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 module Tessel
-  # Decodes baseline and progressive JPEG files. The arithmetic is that of libjpeg, so the pixels
-  # are those that most programs show.
+  # Decodes baseline and progressive JPEG files, and encodes baseline ones. The arithmetic is that
+  # of libjpeg, so the pixels are those that most programs show.
   module JPEG
     FRAMES = { 0xC3 => "lossless", 0xC5 => "differential", 0xC6 => "differential", 0xC7 => "differential", 0xC9 => "arithmetic coding", 0xCA => "arithmetic coding",
                0xCB => "arithmetic coding", 0xCD => "arithmetic coding", 0xCE => "arithmetic coding", 0xCF => "arithmetic coding" }.freeze
@@ -700,8 +700,15 @@ module Tessel
 
     module_function
 
+    # JPEG files have no transparency, so translucent pixels are drawn over the background.
+    def encode(image, quality: 90, background: "#ffffff", icc_profile: image.icc_profile)
+      Encoder.new(image, quality, background, icc_profile).encode
+    end
+
     def decode(bytes, max_pixels: 16384 * 16384)
       Decoder.new(String(bytes).b, max_pixels).image
     end
   end
 end
+
+require_relative "jpeg/encoder"

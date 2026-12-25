@@ -660,6 +660,31 @@ RSpec.describe Tessel do
       expect(Tessel.decode(jpeg("35x18_420_base")).icc_profile).to be_nil
     end
 
+    it "writes the same files as cjpeg" do
+      image = Tessel.decode(jpeg("35x18_rgb_base"))
+      expect([30, 75, 90].map { |quality| Digest::SHA256.hexdigest(Tessel::JPEG.encode(image, quality: quality)) }).to eq(%w[
+        17d82d95c31f9b4d794bf3eb38123e4e36d2a0d89f1c4662e57540beb9a4452a
+        f2a36df616d45e423bf673bc76a8918d0d67eb12fc7c27d0d533522cf80ce79f
+        29e20cb90debc8c77af86a3b35cc9d181b6ab6de23ae909c7da889d253700741
+      ])
+    end
+
+    it "draws translucent pixels over the background and keeps the color profile" do
+      image = Tessel::Image.new(9, 9, fill: [255, 0, 0, 128])
+      image.icc_profile = "#{"\0" * 16}RGB #{"x" * 70_000}".b
+      Dir.mktmpdir do |directory|
+        photo = Tessel.read(image.write(File.join(directory, "photo.jpg"), quality: 100))
+        expect(photo[8, 8].zip([255, 127, 127, 255]).map { |a, b| (a - b).abs }.max).to be <= 1
+        expect(photo.icc_profile).to eq(image.icc_profile)
+      end
+
+      black = Tessel.decode(Tessel::JPEG.encode(image, background: "black", icc_profile: nil))
+      expect(black[0, 0][0]).to be_within(1).of(128)
+      expect(black.icc_profile).to be_nil
+      expect { Tessel::JPEG.encode(image, quality: 0) }.to raise_error(ArgumentError, /quality/)
+      expect { Tessel::JPEG.encode(Tessel::Image.new(0, 1)) }.to raise_error(ArgumentError, /65535/)
+    end
+
     it "names what is wrong with a file" do
       base = jpeg("35x18_420_base")
       frame = base.index("\xFF\xC0".b)

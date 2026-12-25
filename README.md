@@ -19,7 +19,7 @@ Tessel is the shared pixel layer for the rbgfx ecosystem. It reads and writes co
 
 - PNG decoding and encoding, including filters, Adam7 interlace, palettes, and
   text metadata, color profiles, and photo orientation.
-- JPEG input, baseline and progressive, with the same pixels as libjpeg.
+- JPEG input, baseline and progressive, and baseline output, with the same pixels as libjpeg.
 - PPM (P3/P6) input and output.
 - BMP input (1, 4, 8, 16, 24, and 32-bit, including run-length encoding and color masks)
   and 32-bit output.
@@ -140,7 +140,16 @@ Tessel::Quantize.remap(page).write("flat.png", color_type: :palette)
 
 `Tessel.read` opens JPEG files too. It is pure Ruby, so a photo of 12 megapixels
 takes about 7 seconds, or 20 seconds when it is progressive. `ruby --yjit` needs
-about a third of that. Tessel does not write JPEG files.
+about a third of that. Writing one takes 11 to 16 seconds, or 4 with `--yjit`.
+
+`write` saves a JPEG file for the extension `.jpg` or `.jpeg`. `quality:` is 90
+unless you set it, from 1 to 100. Below 90, the file stores the colors at half the
+size, which suits photos but blurs colored text. Transparent pixels are drawn over
+`background:`, which is white by default:
+
+~~~ruby
+Tessel.read("out.png").write("out.jpg", quality: 80, background: "#101827")
+~~~
 
 Phones store many photos sideways and note in the Exif data how to turn them. PNG
 files converted from such photos keep that note, and viewers and browsers follow
@@ -150,12 +159,12 @@ it. `Tessel.read` returns the pixels as stored, and `upright` turns them:
 photo = Tessel.read("out.png").upright
 ~~~
 
-`orientation` returns the note, from 1 to 8, where 1 is upright. PNG files that
+`orientation` returns the note, from 1 to 8, where 1 is upright. The files that
 Tessel writes have no Exif data, so turn a photo upright before you write it.
 
 Screenshots from a Mac and photos from a phone often have a color profile, such as
 Display P3. Tessel does not convert colors. It keeps an RGB profile in
-`icc_profile` and writes it to PNG files, so the colors look the same. JPEG files
+`icc_profile` and writes it to PNG and JPEG files, so the colors look the same. JPEG files
 for print hold inks (CMYK), which Tessel turns into RGB without a profile, so their
 colors are only close. Pass
 `icc_profile: nil` to leave it out:
