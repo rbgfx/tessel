@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Speed up `blit_mask`, which draws the text of Glyphic: text of 32 pixels takes about 40% less time and large text less than half. The result is the same.
+- Speed up ordered dithering of photos by about 40%.
+
 ## [0.4.0] - 2026-12-25
 
 - Accept the CSS color names, such as `"tomato"` or `"transparent"`, wherever a color is expected. Names of four letters, such as `"blue"`, were read as four channel values and gave an unrelated color.

@@ -9,7 +9,9 @@ module Tessel
       [10, 58, 6, 54, 9, 57, 5, 53], [42, 26, 38, 22, 41, 25, 37, 21]
     ].freeze
     CLAMPED = Array.new(1024) { |value| (value - 256).clamp(0, 255) }.freeze
-    private_constant :MATRIX, :CLAMPED
+    # For each place of the matrix, every channel value after its threshold is added.
+    ORDERED = MATRIX.flatten.map { |level| Array.new(256) { |value| (value + ((level * 2 - 63) * 4).div(16)).clamp(0, 255) }.freeze }.freeze
+    private_constant :MATRIX, :CLAMPED, :ORDERED
 
     module_function
 
@@ -144,8 +146,8 @@ module Tessel
 
     def ordered_indices(pixels, width, nearest)
       pixels.each_with_index.map do |pixel, index|
-        threshold = ((MATRIX[index / width % 8][index % width % 8] * 2 - 63) * 4).div(16)
-        nearest[(clamp((pixel >> 24) + threshold) << 16) | (clamp(((pixel >> 16) & 255) + threshold) << 8) | clamp(((pixel >> 8) & 255) + threshold)]
+        values = ORDERED[(index / width % 8) * 8 + index % width % 8]
+        nearest[(values[pixel >> 24] << 16) | (values[(pixel >> 16) & 255] << 8) | values[(pixel >> 8) & 255]]
       end
     end
     private_class_method :ordered_indices
@@ -187,11 +189,6 @@ module Tessel
       indices
     end
     private_class_method :diffused_indices
-
-    def clamp(value)
-      value.negative? ? 0 : (value > 255 ? 255 : value)
-    end
-    private_class_method :clamp
 
     def validate_colors(colors)
       raise ArgumentError, "colors must be between 2 and 256" unless colors.is_a?(Integer) && colors.between?(2, 256)

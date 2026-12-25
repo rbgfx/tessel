@@ -330,6 +330,19 @@ RSpec.describe Tessel do
     expect([target[0, 1], target[1, 1]]).to eq([[100, 50, 25, 255], [100, 50, 25, 255]])
   end
 
+  it "blends runs of a mask like single pixels" do
+    random = Random.new(7)
+    mask = Struct.new(:width, :height, :bytes).new(9, 6, Array.new(54) { [0, 255, 255, 90].sample(random: random) }.pack("C*"))
+    background = Tessel::Image.from_rgba(7, 5, random.bytes(140))
+    [[0, 0], [-3, -2], [4, 3], [-9, 0], [0, 5], [20, -20]].product([255, 128, 0]).each do |(dx, dy), alpha|
+      expected = background.dup
+      mask.bytes.each_byte.with_index do |coverage, index|
+        expected.fill_rect(dx + index % 9, dy + index / 9, 1, 1, [200, 100, 50, alpha * coverage / 255], blend: :alpha)
+      end
+      expect(background.dup.blit_mask(mask, dx, dy, [200, 100, 50, alpha])).to eq(expected)
+    end
+  end
+
   describe "photo data in PNG files" do
     def with_chunk(type, data, image = Tessel::Image.from_rgba(3, 2, (0..23).map { |value| value | 1 }.pack("C*")))
       png = Tessel::PNG.encode(image)

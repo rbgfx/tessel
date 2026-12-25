@@ -236,15 +236,26 @@ module Tessel
       red, green, blue, alpha = Color.pack(color).bytes
       dx, dy = Integer(dx), Integer(dy)
       width = mask.width
+      left = [-dx, 0].max
+      count = [width, @width - dx].min - left
+      return self if count <= 0
+
+      coverages = mask.bytes
       pixels = []
-      mask.bytes.each_byte.with_index do |coverage, index|
-        next if coverage.zero?
+      ([-dy, 0].max...[coverages.bytesize / width, @height - dy].min).each do |row|
+        index = row * width + left
+        last = index + count
+        offset = (dy + row) * @width + dx - row * width
+        while index < last
+          coverage = coverages.getbyte(index)
+          start = index
+          index += 1
+          next if coverage.zero?
 
-        x = dx + index % width
-        y = dy + index / width
-        next if x.negative? || x >= @width || y.negative? || y >= @height
-
-        blend_span((y * @width + x) * 4, pixels[coverage] ||= [red, green, blue, alpha * coverage / 255].pack("C4"))
+          index += 1 while index < last && coverages.getbyte(index) == coverage
+          pixel = pixels[coverage] ||= [red, green, blue, alpha * coverage / 255].pack("C4")
+          blend_span((offset + start) * 4, index - start == 1 ? pixel : pixel * (index - start))
+        end
       end
       self
     end
