@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - Speed up `blit_mask`, which draws the text of Glyphic: text of 32 pixels takes about 40% less time and large text less than half. The result is the same.
-- Speed up ordered dithering of photos by about 40%.
+- Speed up ordered dithering by about 20% to 40%, depending on the number of colors in the image.
 
 ## [0.4.0] - 2026-12-25
 
