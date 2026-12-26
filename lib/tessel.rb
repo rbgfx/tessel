@@ -112,7 +112,10 @@ module Tessel
 
     # The bytes of a piece that is checked for a single color.
     FLAT_RUN = 32 * 4
-    private_constant :FLAT_RUN
+    # The bytes that blend at once, and the fewest for which that is faster than pixel by pixel.
+    BLOCK = 65_536
+    BLOCK_MINIMUM = 512
+    private_constant :FLAT_RUN, :BLOCK, :BLOCK_MINIMUM
 
     def initialize(width, height, fill: [0, 0, 0, 0], metadata: {})
       @width = Integer(width)
@@ -204,8 +207,16 @@ module Tessel
         row = packed * (x1 - x0)
         (y0...y1).each { |row_y| @data[((row_y * @width + x0) * 4), row.bytesize] = row }
       elsif packed.getbyte(3).positive?
-        row = packed * (x1 - x0)
-        (y0...y1).each { |row_y| blend_color((row_y * @width + x0) * 4, row) }
+        width = x1 - x0
+        if width < 4 || width * (y1 - y0) * 4 < BLOCK_MINIMUM
+          row = packed * width
+          (y0...y1).each do |row_y|
+            target = (row_y * @width + x0) * 4
+            blend_span(target, row) unless width >= 4 && blend_even(target, width * 4, packed)
+          end
+        else
+          blend_rows((y0...y1).map { |row_y| (row_y * @width + x0) * 4 }, packed, width)
+        end
       end
       self
     end
@@ -385,20 +396,63 @@ module Tessel
       Array.new(@height) { |y| @data.byteslice(y * @width * 4, @width * 4).unpack("L*") }
     end
 
-    # Blends a row of one color. Where the image has one color too, all pixels get the same result.
-    def blend_color(target, source)
-      size = source.bytesize
-      # Checking a few pixels takes as long as blending them.
-      return blend_span(target, source) if size < 16
+    # Blends a color over rows, first where they or their pieces have one color.
+    def blend_rows(targets, color, width)
+      size = width * 4
+      rows = targets.reject { |target| blend_even(target, size, color) }
+      return if rows.empty?
 
-      if @data.byteslice(target, size - 4) == @data.byteslice(target + 4, size - 4)
-        blend_span(target, source.byteslice(0, 4))
-        @data[target, size] = @data.byteslice(target, 4) * (size / 4)
-      elsif size > FLAT_RUN
-        (0...size).step(FLAT_RUN) { |start| blend_color(target + start, source.byteslice(start, FLAT_RUN)) }
+      pieces = if size > FLAT_RUN
+        rows.flat_map { |target| (0...size).step(FLAT_RUN).map { |start| [target + start, [FLAT_RUN, size - start].min] } }
+          .reject { |target, length| blend_even(target, length, color) }
       else
-        blend_span(target, source)
+        rows.map { |target| [target, size] }
       end
+      pixels = pieces.map { |target, length| @data.byteslice(target, length) }.join
+      blended = pixels.bytesize >= BLOCK_MINIMUM && blend_opaque(pixels, color)
+      return pieces.each { |target, length| blend_span(target, color * (length / 4)) } unless blended
+
+      start = 0
+      pieces.each do |target, length|
+        @data[target, length] = blended.byteslice(start, length)
+        start += length
+      end
+    end
+
+    # Blends a color over pixels that all have the same color, or returns false.
+    def blend_even(target, size, color)
+      return false if @data.byteslice(target, size - 4) != @data.byteslice(target + 4, size - 4)
+
+      blend_span(target, color)
+      @data[target, size] = @data.byteslice(target, 4) * (size / 4)
+      true
+    end
+
+    # Blends a color over opaque pixels, or returns nil if one is not opaque. As one Integer, thousands of
+    # channels multiply at once. Each has 16 bits there, and (sum + (sum >> 8)) >> 8 is (sum - 1) / 255.
+    def blend_opaque(pixels, color)
+      red, green, blue, alpha = color.bytes
+      output = []
+      (0...pixels.bytesize).step(BLOCK) do |start|
+        block = pixels.byteslice(start, BLOCK)
+        size = block.bytesize
+        value = block_integer(block)
+        opaque = block_integer("\0\0\0\xFF".b * (size / 4))
+        return if value & opaque != opaque
+
+        low = block_integer("\xFF\0".b * (size / 2))
+        even, odd = [[value, red, blue], [value >> 8, green, 255]].map do |channels, first, second|
+          sums = ((channels & low) * (255 - alpha)) + block_integer([first * alpha + 1, second * alpha + 1].pack("v2") * (size / 4))
+          ((sums + ((sums >> 8) & low)) >> 8) & low
+        end
+        output << Marshal.dump(even | (odd << 8)).byteslice(-size, size)
+      end
+      output.join
+    end
+
+    # Marshal stores an Integer as its bytes, from the lowest one, so this takes no time per digit.
+    def block_integer(bytes)
+      Marshal.load("\x04\bl+\x02".b << [bytes.bytesize / 2].pack("v") << bytes)
     end
 
     def blend_span(target, source)

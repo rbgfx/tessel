@@ -70,6 +70,29 @@ RSpec.describe Tessel do
     expect(names[image.dup]).to be_nil
   end
 
+  it "blends a color over many pixels exactly" do
+    source = [0, 90, 255]
+    below = Array.new(512) { |index| [index & 255, 255 - (index & 255), index * 7 & 255, 255] }
+    (1..254).each do |alpha|
+      image = Tessel::Image.from_rgba(256, 2, below.flatten.pack("C*"))
+      image.fill_rect(0, 0, 256, 2, [*source, alpha], blend: :alpha)
+      expected = below.map { |*color, _| [*color.zip(source).map { |old, new| (new * alpha + old * (255 - alpha)) / 255 }, 255] }
+      expect(image.bytes.unpack("C*").each_slice(4).to_a).to eq(expected)
+    end
+  end
+
+  it "blends large areas like single pixels, with and without translucent pixels" do
+    noise = Random.new(5).bytes(300 * 100 * 4)
+    3.step(noise.bytesize - 1, 4) { |place| noise.setbyte(place, 255) }
+    [nil, 7, 299 * 100].each do |translucent|
+      noise.setbyte(translucent * 4 + 3, 60) if translucent
+      whole, single = Array.new(2) { Tessel::Image.from_rgba(300, 100, noise) }
+      whole.fill_rect(1, 1, 298, 98, [10, 200, 90, 77], blend: :alpha)
+      (1..98).each { |y| (1..298).each { |x| single.fill_rect(x, y, 1, 1, [10, 200, 90, 77], blend: :alpha) } }
+      expect(whole.bytes == single.bytes).to be(true)
+    end
+  end
+
   it "clips spans and alpha blends" do
     image = Tessel::Image.new(3, 2, fill: "#000000")
     image.hspan(-1, 1, 0, [255, 0, 0, 255])

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Fill large areas with a translucent color faster in `fill_rect`, where the image below has one color. An area of 300x200 pixels takes 0.2 ms in place of 14. Over a photo, it can take about 10% longer. The result is the same.
+- Fill areas with a translucent color faster in `fill_rect`. An area of 300x200 pixels takes 0.2 ms in place of 14 where the image below has one color. Over a photo, it takes about a quarter of the time, or about 70% with YJIT. The result is the same.
 
 ## [0.6.0] - 2026-12-26
 
