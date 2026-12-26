@@ -256,6 +256,7 @@ module Tessel
 
       coverages = mask.bytes
       pixels = []
+      blends = []
       ([-dy, 0].max...[coverages.bytesize / width, @height - dy].min).each do |row|
         index = row * width + left
         last = index + count
@@ -267,8 +268,18 @@ module Tessel
           next if coverage.zero?
 
           index += 1 while index < last && coverages.getbyte(index) == coverage
+          target = (offset + start) * 4
+          if index - start == 1 && @data.getbyte(target + 3) == 255
+            # Most pixels of a smooth edge. This is blend_span for one opaque pixel, without the call.
+            blend = blends[coverage] ||= (alpha * coverage / 255).then { |weight| [red * weight, green * weight, blue * weight, 255 - weight] }
+            rest = blend[3]
+            @data.setbyte(target, (blend[0] + @data.getbyte(target) * rest) / 255)
+            @data.setbyte(target + 1, (blend[1] + @data.getbyte(target + 1) * rest) / 255)
+            @data.setbyte(target + 2, (blend[2] + @data.getbyte(target + 2) * rest) / 255)
+            next
+          end
           pixel = pixels[coverage] ||= [red, green, blue, alpha * coverage / 255].pack("C4")
-          blend_span((offset + start) * 4, index - start == 1 ? pixel : pixel * (index - start))
+          blend_span(target, index - start == 1 ? pixel : pixel * (index - start))
         end
       end
       self
