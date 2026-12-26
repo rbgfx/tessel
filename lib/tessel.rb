@@ -435,7 +435,7 @@ module Tessel
       elsif start.start_with?("P3", "P6")
         (start + file.read(65_536).to_s).match(/\AP[36]#{PPM_FIELD}#{PPM_FIELD}\s/n)&.captures&.map(&:to_i)
       elsif start.start_with?("\xFF\xD8\xFF".b)
-        jpeg_size(file)
+        jpeg_size(file) or raise DecodeError, "invalid JPEG header"
       else
         raise UnsupportedError, "unknown image format"
       end
