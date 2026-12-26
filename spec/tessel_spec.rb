@@ -337,6 +337,19 @@ RSpec.describe Tessel do
     end
   end
 
+  it "blends a color over runs of one color as over single pixels" do
+    random = Random.new(4)
+    runs = [1, 2, 3, 4, 5, 31, 32, 33, 100, 6].flat_map { |length| [random.bytes(4)] * length } + Array.new(40) { random.bytes(4) }
+    [0, 1, 7, 30].each do |left|
+      [1, 3, 4, 40, 200, runs.length - left].each do |width|
+        image = Tessel::Image.from_rgba(runs.length, 1, runs.join)
+        expected = image.dup
+        (left...(left + width)).each { |x| expected.fill_rect(x, 0, 1, 1, [200, 100, 50, 90], blend: :alpha) }
+        expect(image.fill_rect(left, 0, width, 1, [200, 100, 50, 90], blend: :alpha).bytes).to eq(expected.bytes)
+      end
+    end
+  end
+
   it "clips masks and scales their coverage by the color alpha" do
     mask = Struct.new(:width, :height, :bytes).new(3, 2, [255, 128, 0, 0, 255, 255].pack("C*"))
     target = Tessel::Image.new(2, 2, fill: "#000000")

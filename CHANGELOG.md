@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Fill large areas with a translucent color faster in `fill_rect`, where the image below has one color. An area of 300x200 pixels takes 0.2 ms in place of 14. Over a photo, it can take about 10% longer. The result is the same.
+
 ## [0.6.0] - 2026-12-26
 
 - Read a JPEG file at a half, a quarter, or an eighth of its size with `Tessel.read(path, min_size: [width, height])`, for previews and thumbnails. A quarter of a photo of 12 megapixels takes about 1.4 seconds in place of 6. The pixels are the same as those of `djpeg -scale`.

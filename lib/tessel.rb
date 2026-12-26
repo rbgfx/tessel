@@ -28,6 +28,8 @@ module Tessel
       bytes = case value
       when String
         binary = value.encoding == Encoding::BINARY
+        return value if binary && value.bytesize == 4 && value.frozen?
+
         if !binary && !value.start_with?("#") && (named = NAMED[value.downcase])
           return named
         end
@@ -107,6 +109,10 @@ module Tessel
   class Image
     attr_reader :width, :height, :metadata
     attr_accessor :icc_profile
+
+    # The bytes of a piece that is checked for a single color.
+    FLAT_RUN = 32 * 4
+    private_constant :FLAT_RUN
 
     def initialize(width, height, fill: [0, 0, 0, 0], metadata: {})
       @width = Integer(width)
@@ -199,7 +205,7 @@ module Tessel
         (y0...y1).each { |row_y| @data[((row_y * @width + x0) * 4), row.bytesize] = row }
       elsif packed.getbyte(3).positive?
         row = packed * (x1 - x0)
-        (y0...y1).each { |row_y| blend_span((row_y * @width + x0) * 4, row) }
+        (y0...y1).each { |row_y| blend_color((row_y * @width + x0) * 4, row) }
       end
       self
     end
@@ -377,6 +383,22 @@ module Tessel
 
     def pixel_rows
       Array.new(@height) { |y| @data.byteslice(y * @width * 4, @width * 4).unpack("L*") }
+    end
+
+    # Blends a row of one color. Where the image has one color too, all pixels get the same result.
+    def blend_color(target, source)
+      size = source.bytesize
+      # Checking a few pixels takes as long as blending them.
+      return blend_span(target, source) if size < 16
+
+      if @data.byteslice(target, size - 4) == @data.byteslice(target + 4, size - 4)
+        blend_span(target, source.byteslice(0, 4))
+        @data[target, size] = @data.byteslice(target, 4) * (size / 4)
+      elsif size > FLAT_RUN
+        (0...size).step(FLAT_RUN) { |start| blend_color(target + start, source.byteslice(start, FLAT_RUN)) }
+      else
+        blend_span(target, source)
+      end
     end
 
     def blend_span(target, source)
