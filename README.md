@@ -77,6 +77,27 @@ Use <code>fill_rect</code>, <code>hspan</code>, <code>blit</code>, and
 boundaries. A color is an array of three or four channel values, a hex string
 (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`), or a CSS name such as `"tomato"`.
 
+`fill_rect` and `hspan` replace the pixels, also with a translucent color. Pass
+`blend: :alpha` to see the picture through it, for example to darken a strip for a
+caption:
+
+~~~ruby
+poster = image.dup
+poster.fill_rect(0, 140, 320, 40, "#00000080", blend: :alpha)
+~~~
+
+`blit_mask` draws a color through a mask with one byte for each pixel, where 0 leaves
+the pixel alone and 255 covers it. Any object with `width`, `height`, and `bytes` is
+a mask. This one draws a disc with smooth edges:
+
+~~~ruby
+Mask = Struct.new(:width, :height, :bytes)
+coverage = 40.times.flat_map do |y|
+  40.times.map { |x| ((20 - Math.hypot(x - 19.5, y - 19.5)).clamp(0, 1) * 255).round }
+end
+poster.blit_mask(Mask.new(40, 40, coverage.pack("C*")), 140, 60, "#fbbf24")
+~~~
+
 `flip_horizontal`, `flip_vertical`, and `rotate` return a new image. `rotate`
 turns clockwise by a multiple of 90 degrees, and a negative value turns the
 other way:
