@@ -55,7 +55,7 @@ module Tessel
       raise TypeError, "image must be a Tessel::Image" unless image.is_a?(Image)
       raise TypeError, "palette must be an array" if palette && !palette.is_a?(Array)
       raise ArgumentError, "palette must not be empty" if palette && palette.empty?
-      raise ArgumentError, "unknown dither: #{dither}" unless %i[none floyd_steinberg ordered].include?(dither)
+      raise ArgumentError, "unknown dither: #{dither}; use none, ordered, or floyd_steinberg" unless %i[none floyd_steinberg ordered].include?(dither)
 
       palette ||= palette_for(image, colors: colors)
       palette = palette.map do |color|

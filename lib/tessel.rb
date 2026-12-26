@@ -193,7 +193,7 @@ module Tessel
 
     def fill_rect(x, y, width, height, color, blend: :copy)
       raise FrozenError, "can't modify frozen image" if frozen?
-      raise ArgumentError, "unknown blend: #{blend}" unless %i[copy alpha].include?(blend)
+      raise ArgumentError, "unknown blend: #{blend}; use :copy or :alpha" unless %i[copy alpha].include?(blend)
 
       x, y, width, height = Integer(x), Integer(y), Integer(width), Integer(height)
       x0 = [x, 0].max
@@ -224,7 +224,7 @@ module Tessel
     def blit(source, dx, dy, sx: 0, sy: 0, w: nil, h: nil, blend: :alpha)
       raise FrozenError, "can't modify frozen image" if frozen?
       raise TypeError, "source must be a Tessel::Image" unless source.is_a?(Image)
-      raise ArgumentError, "unknown blend: #{blend}" unless %i[copy alpha].include?(blend)
+      raise ArgumentError, "unknown blend: #{blend}; use :copy or :alpha" unless %i[copy alpha].include?(blend)
 
       source = source.dup if source.equal?(self)
 
@@ -379,7 +379,7 @@ module Tessel
       when ".ppm", ".pnm" then File.binwrite(filename, PPM.encode(self, **options))
       when ".bmp" then File.binwrite(filename, BMP.encode(self, **options))
       when ".jpg", ".jpeg" then File.binwrite(filename, JPEG.encode(self, **options))
-      else raise UnsupportedError, "unknown image format: #{filename}"
+      else raise UnsupportedError, "unknown image format: #{filename}; use .png, .jpg, .bmp, or .ppm"
       end
       filename
     end
@@ -728,7 +728,7 @@ module Tessel
         raise ArgumentError, "PNG dimensions must be positive" unless image.width.positive? && image.height.positive?
         color_type = lossless_color_type(image, icc_profile) if color_type.to_sym == :auto
         type = { grayscale: 0, gray: 0, rgb: 2, palette: 3, gray_alpha: 4, rgba: 6 }.fetch(color_type.to_sym) { raise UnsupportedError, "unsupported PNG color type" }
-        kinds = FILTERS.fetch(filter.to_sym) { raise ArgumentError, "unknown PNG filter: #{filter}" }
+        kinds = FILTERS.fetch(filter.to_sym) { raise ArgumentError, "unknown PNG filter: #{filter}; use #{FILTERS.keys.join(", ")}" }
         raw = "".b
         previous = nil
         data = image.instance_variable_get(:@data)
