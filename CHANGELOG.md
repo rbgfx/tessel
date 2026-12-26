@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Add `Tessel.size(path)`, which returns the width and the height of a file without decoding its pixels.
+
 ## [0.5.0] - 2026-12-25
 
 - Read JPEG files, baseline and progressive, with any sampling factors, in gray, color, or CMYK. `orientation`, `upright`, and `icc_profile` work as for PNG files. The pixels are the same as those of libjpeg.

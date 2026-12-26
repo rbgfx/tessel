@@ -411,6 +411,57 @@ module Tessel
   def read(path, **options)
     decode(File.binread(path), **options)
   end
+
+  # Returns the width and the height that #read would, from the first bytes of the file.
+  def size(path)
+    File.open(path, "rb") { |file| Header.size(file) } or raise DecodeError, "invalid image header"
+  end
+
+  module Header
+    PPM_FIELD = /(?:\s|#[^\n]*\n)+(\d+)/n
+    private_constant :PPM_FIELD
+
+    module_function
+
+    # Returns nil when the header is broken.
+    def size(file)
+      start = file.read(26).to_s
+      sides = if start.start_with?(SIGNATURE)
+        start.byteslice(16..).unpack("N2") if start.byteslice(12, 4) == "IHDR"
+      elsif start.start_with?("BM")
+        short = start.byteslice(14, 4) == "\x0C\0\0\0".b
+        start.byteslice(18..)&.unpack(short ? "S<2" : "l<2")&.map { |side| side&.abs }
+      elsif start.start_with?("P3", "P6")
+        (start + file.read(65_536).to_s).match(/\AP[36]#{PPM_FIELD}#{PPM_FIELD}\s/n)&.captures&.map(&:to_i)
+      elsif start.start_with?("\xFF\xD8\xFF".b)
+        jpeg_size(file)
+      else
+        raise UnsupportedError, "unknown image format"
+      end
+      sides if sides&.all? { |side| side&.positive? }
+    end
+
+    def jpeg_size(file)
+      file.seek(2)
+      loop do
+        nil until file.readbyte == 0xFF
+        marker = file.readbyte
+        marker = file.readbyte while marker == 0xFF
+        next if marker < 2 || marker.between?(0xD0, 0xD8)
+        return if [0xD9, 0xDA].include?(marker)
+
+        length = file.read(2)&.unpack1("n") or return
+        # These hold tables, and the other markers of this range start a frame.
+        return file.read(5)&.unpack("@1nn")&.reverse if marker.between?(0xC0, 0xCF) && ![0xC4, 0xC8, 0xCC].include?(marker)
+
+        file.seek(length - 2, IO::SEEK_CUR)
+      end
+    rescue EOFError
+      nil
+    end
+    private_class_method :jpeg_size
+  end
+  private_constant :Header
 end
 
 require_relative "tessel/quantize"

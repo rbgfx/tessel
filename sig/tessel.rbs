@@ -1,6 +1,8 @@
 module Tessel
   VERSION: String
 
+  def self.size: (String path) -> [Integer, Integer]
+
   class Image
     attr_accessor icc_profile: String?
     def orientation: () -> Integer

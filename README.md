@@ -173,6 +173,15 @@ colors are only close. Pass
 photo.write("without-profile.png", icc_profile: nil)
 ~~~
 
+### Size without the pixels
+
+`Tessel.size` reads only the start of a file, so it answers at once for a large photo.
+It returns the size as stored, before `upright` turns the photo:
+
+~~~ruby
+width, height = Tessel.size("out.jpg")
+~~~
+
 ### Limits for untrusted files
 
 `Tessel.read` and `Tessel.decode` raise `Tessel::DecodeError` for broken files,

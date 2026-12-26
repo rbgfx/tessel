@@ -631,6 +631,29 @@ RSpec.describe Tessel do
     end
   end
 
+  it "reads the size of a file without its pixels" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "image")
+      size = ->(bytes) { File.binwrite(path, bytes) && Tessel.size(path) }
+      image = Tessel::Image.new(300, 7)
+      %w[a.png a.ppm a.bmp a.jpg].each do |name|
+        image.write(File.join(directory, name))
+        expect([name, Tessel.size(File.join(directory, name))]).to eq([name, [300, 7]])
+      end
+      jpeg = File.binread(File.join(directory, "a.jpg"))
+      # A thumbnail in the Exif data has a frame of its own.
+      expect(size.call(jpeg.sub("\xFF\xD8".b) { "\xFF\xD8\xFF\xFF\xE1".b + [jpeg.bytesize + 2].pack("n") + jpeg })).to eq([300, 7])
+      expect(size.call("P6 # wide\n12\n# high\n 5 255\n")).to eq([12, 5])
+      expect(size.call("BM".b + [0, 0, 26, 40, 9, -4].pack("L<4l<2"))).to eq([9, 4])
+      expect(size.call("BM".b + [0, 0, 26, 12, 9, 4].pack("L<4S<2"))).to eq([9, 4])
+
+      ["\x89PNG\r\n\x1A\n".b, "BM", "P6 12", "P6 0 5 255\n", "\xFF\xD8\xFF".b, "\xFF\xD8\xFF\xC0\0\x11\x08\0".b, "\xFF\xD8\xFF\xD9".b].each do |broken|
+        expect { size.call(broken) }.to raise_error(Tessel::DecodeError, /header/)
+      end
+      ["", "GIF89a"].each { |other| expect { size.call(other) }.to raise_error(Tessel::UnsupportedError) }
+    end
+  end
+
   describe "JPEG files" do
     fixtures = JSON.parse(File.read(File.join(__dir__, "fixtures/jpeg.json")))
 
