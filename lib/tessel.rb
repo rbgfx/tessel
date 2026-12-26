@@ -193,7 +193,7 @@ module Tessel
 
     def fill_rect(x, y, width, height, color, blend: :copy)
       raise FrozenError, "can't modify frozen image" if frozen?
-      raise ArgumentError, "unknown blend: #{blend}; use :copy or :alpha" unless %i[copy alpha].include?(blend)
+      raise ArgumentError, "unknown blend: #{blend}; use :copy or :alpha" unless blend == :copy || blend == :alpha
 
       x, y, width, height = Integer(x), Integer(y), Integer(width), Integer(height)
       x0 = [x, 0].max
@@ -203,11 +203,17 @@ module Tessel
       return self if x0 >= x1 || y0 >= y1
 
       packed = Color.pack(color)
+      width = x1 - x0
       if blend == :copy || packed.getbyte(3) == 255
-        row = packed * (x1 - x0)
-        (y0...y1).each { |row_y| @data[((row_y * @width + x0) * 4), row.bytesize] = row }
+        row = width == 1 ? packed : packed * width
+        while y0 < y1
+          @data[((y0 * @width + x0) * 4), row.bytesize] = row
+          y0 += 1
+        end
+      elsif width == 1 && y1 - y0 == 1
+        # Smooth shapes draw most of their edge like this.
+        blend_span((y0 * @width + x0) * 4, packed)
       elsif packed.getbyte(3).positive?
-        width = x1 - x0
         if width < 4 || width * (y1 - y0) * 4 < BLOCK_MINIMUM
           row = packed * width
           (y0...y1).each do |row_y|

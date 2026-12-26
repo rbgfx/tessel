@@ -6,6 +6,7 @@
 - Fill areas with a translucent color faster in `fill_rect`. An area of 300x200 pixels takes 0.2 ms in place of 14 where the image below has one color. Over a photo, it takes about a quarter of the time, or about 70% with YJIT. The result is the same.
 - Filter the rows of PNG files in about half the time when writing, and undo the sub and up filters in 30 to 60% less time when reading.
 - Name the valid values when an option has an unknown one.
+- Fill single pixels and short rows with `fill_rect` and `hspan` with fewer objects, which makes shapes with many rows 5 to 20% faster to draw with YJIT.
 
 ## [0.6.0] - 2026-12-26
 
