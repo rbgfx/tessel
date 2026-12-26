@@ -679,13 +679,20 @@ module Tessel
       end
       private_class_method :predict_paeth
 
+      # Marshal stores an Integer as 16-bit parts from the lowest one, which is faster than hexadecimal digits.
+      # The type "l" and the count of parts before the bytes let it load nothing but an Integer.
       def to_integer(row)
-        row ? row.unpack1("H*").to_i(16) : 0
+        return 0 unless row
+
+        parts = (row.bytesize + 1) / 2
+        Marshal.load("\x04\bl+\x04".b << [parts].pack("V") << row.reverse << "\0")
       end
       private_class_method :to_integer
 
+      # The added bit keeps leading zeros. Marshal stores numbers of less than four bytes in another way.
       def to_row(value, size)
-        [value.to_s(16).rjust(size * 2, "0")].pack("H*")
+        kept = [(size + 1) / 2 * 2, 4].max
+        Marshal.dump(value | (1 << (kept * 8))).byteslice(-kept - 2, size).reverse
       end
       private_class_method :to_row
 
