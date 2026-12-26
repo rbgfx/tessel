@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Write JPEG files that are 6 to 30% smaller, with the same pixels. The codes in a file now fit its image, as with `cjpeg -optimize`. Large images take up to 9% longer to write.
 - Fill areas with a translucent color faster in `fill_rect`. An area of 300x200 pixels takes 0.2 ms in place of 14 where the image below has one color. Over a photo, it takes about a quarter of the time, or about 70% with YJIT. The result is the same.
 - Filter the rows of PNG files in about half the time when writing, and undo the sub and up filters in 30 to 60% less time when reading.
 - Name the valid values when an option has an unknown one.

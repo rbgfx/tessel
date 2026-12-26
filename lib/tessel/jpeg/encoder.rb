@@ -2,7 +2,7 @@
 
 module Tessel
   module JPEG
-    # Writes baseline files with the arithmetic and the standard tables of libjpeg.
+    # Writes baseline files with the arithmetic of libjpeg and the shortest Huffman codes for the image.
     class Encoder
       HEADER = "\xFF\xD8\xFF\xE0\0\x10JFIF\0\1\1\0\0\1\0\1\0\0".b.freeze
       # The tables for quality 50, for brightness and for color, in the order of the file.
@@ -10,26 +10,11 @@ module Tessel
         100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933383740485c4e404457453738506d51575f626768673e4d71797064785c656763
         1112121815182f1a1a2f634238426363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363
       ].map { |hex| [hex].pack("H*").bytes.freeze }.freeze
-      # The class and the number of each Huffman table, how many codes have each length, and the symbols.
-      HUFFMAN = %w[
-        0000010501010101010100000000000000000102030405060708090a0b
-        100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9fa
-        0100030101010101010101010000000000000102030405060708090a0b
-        1100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9fa
-      ].map { |hex| [hex].pack("H*").freeze }.freeze
-      # The length of the code of each symbol, and the code.
-      CODES = HUFFMAN.map do |table|
-        code = 0
-        symbols = table.bytes.drop(17)
-        table.bytes[1, 16].each_with_index.with_object(Array.new(256)) do |(count, index), codes|
-          symbols.shift(count).each do |symbol|
-            codes[symbol] = [index + 1, code]
-            code += 1
-          end
-          code <<= 1
-        end.freeze
-      end.freeze
-      private_constant :HEADER, :QUANTIZATION, :HUFFMAN, :CODES
+      # The class and the number of each Huffman table: averages and details of the brightness, then of the colors.
+      # A token holds the position of its table, the symbol, and up to 11 bits that follow the code of the symbol.
+      HUFFMAN = [0x00, 0x10, 0x01, 0x11].freeze
+      LUMA_AVERAGE, LUMA_DETAIL, COLOR_AVERAGE, COLOR_DETAIL = 4.times.map { |index| index << 24 }
+      private_constant :HEADER, :QUANTIZATION, :HUFFMAN, :LUMA_AVERAGE, :LUMA_DETAIL, :COLOR_AVERAGE, :COLOR_DETAIL
 
       def initialize(image, quality, background, icc_profile)
         raise ArgumentError, "JPEG quality must be an integer between 1 and 100" unless quality.is_a?(Integer) && quality.between?(1, 100)
@@ -44,8 +29,7 @@ module Tessel
         @half = quality < 90
         scale = quality < 50 ? 5000 / quality : 200 - (quality * 2)
         @tables = QUANTIZATION.map { |table| table.map { |value| (((value * scale) + 50) / 100).clamp(1, 255) } }
-        @words = []
-        @buffer = @count = 0
+        @tokens = []
       end
 
       def encode
@@ -54,9 +38,11 @@ module Tessel
         chunks.each_with_index { |chunk, index| segment(output, 0xE2, "ICC_PROFILE\0".b + [index + 1, chunks.length].pack("CC") + chunk) }
         @tables.each_with_index { |table, index| segment(output, 0xDB, [index, *table].pack("C*")) }
         segment(output, 0xC0, [8, @height, @width, 3, 1, @half ? 0x22 : 0x11, 0, 2, 0x11, 1, 3, 0x11, 1].pack("CnnC*"))
-        HUFFMAN.each { |table| segment(output, 0xC4, table) }
+        scan
+        codes = code_tables
+        HUFFMAN.zip(codes) { |number, (counts, symbols)| segment(output, 0xC4, [number, *counts, *symbols].pack("C*")) }
         segment(output, 0xDA, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0].pack("C*"))
-        output << scan << "\xFF\xD9".b
+        output << pack_tokens(codes) << "\xFF\xD9".b
       end
 
       private
@@ -78,25 +64,91 @@ module Tessel
               # A block outside of the image takes the least space.
               wide = left + 8 < @width
               tall = top + 8 < @height
-              previous[0] = block(luma, left, stride, divisors[0], CODES[0], CODES[1], previous[0])
-              wide ? previous[0] = block(luma, left + 8, stride, divisors[0], CODES[0], CODES[1], previous[0]) : empty_block
-              tall ? previous[0] = block(luma, left + (stride * 8), stride, divisors[0], CODES[0], CODES[1], previous[0]) : empty_block
-              wide && tall ? previous[0] = block(luma, left + (stride * 8) + 8, stride, divisors[0], CODES[0], CODES[1], previous[0]) : empty_block
+              previous[0] = block(luma, left, stride, divisors[0], LUMA_AVERAGE, LUMA_DETAIL, previous[0])
+              wide ? previous[0] = block(luma, left + 8, stride, divisors[0], LUMA_AVERAGE, LUMA_DETAIL, previous[0]) : empty_block
+              tall ? previous[0] = block(luma, left + (stride * 8), stride, divisors[0], LUMA_AVERAGE, LUMA_DETAIL, previous[0]) : empty_block
+              wide && tall ? previous[0] = block(luma, left + (stride * 8) + 8, stride, divisors[0], LUMA_AVERAGE, LUMA_DETAIL, previous[0]) : empty_block
               left /= 2
               stride /= 2
             else
               stride = row_width
-              previous[0] = block(planes[0], left, stride, divisors[0], CODES[0], CODES[1], previous[0])
+              previous[0] = block(planes[0], left, stride, divisors[0], LUMA_AVERAGE, LUMA_DETAIL, previous[0])
             end
-            previous[1] = block(planes[1], left, stride, divisors[1], CODES[2], CODES[3], previous[1])
-            previous[2] = block(planes[2], left, stride, divisors[1], CODES[2], CODES[3], previous[2])
+            previous[1] = block(planes[1], left, stride, divisors[1], COLOR_AVERAGE, COLOR_DETAIL, previous[1])
+            previous[2] = block(planes[2], left, stride, divisors[1], COLOR_AVERAGE, COLOR_DETAIL, previous[2])
           end
         end
+      end
+
+      # Returns the number of codes with each length from 1 to 16, and the symbols from the shortest code on.
+      def code_tables
+        used = @tokens.map { |token| token >> 16 }.tally.group_by { |key, _| key >> 8 }
+        Array.new(4) { |table| huffman(used[table].to_h { |key, count| [key & 255, count] }) }
+      end
+
+      # The way of section K.2 of the standard, as in libjpeg. Symbol 256 takes the code of only ones, which is not allowed.
+      def huffman(frequencies)
+        groups = frequencies.sort.push([256, 1]).map { |symbol, count| [count, symbol, [symbol]] }
+        lengths = Hash.new(0)
+        while groups.length > 1
+          first, second = groups.min_by(2) { |count, symbol, _| [count, -symbol] }
+          groups.delete(second)
+          first[2].concat(second[2]).each { |symbol| lengths[symbol] += 1 }
+          first[0] += second[0]
+        end
+        counts = Array.new([lengths.values.max, 16].max + 1, 0)
+        lengths.each_value { |length| counts[length] += 1 }
+        # A pair of too long codes becomes one shorter code, and a code of another length splits into two.
+        (counts.length - 1).downto(17) do |length|
+          while counts[length].positive?
+            other = length - 2
+            other -= 1 while counts[other].zero?
+            counts[length] -= 2
+            counts[length - 1] += 1
+            counts[other + 1] += 2
+            counts[other] -= 1
+          end
+        end
+        longest = 16
+        longest -= 1 while counts[longest].zero?
+        counts[longest] -= 1
+        [counts[1, 16], (lengths.keys - [256]).sort_by { |symbol| [lengths[symbol], symbol] }]
+      end
+
+      def pack_tokens(tables)
+        sizes = []
+        codes = []
+        tables.each_with_index do |(counts, symbols), table|
+          code = index = 0
+          counts.each.with_index(1) do |count, length|
+            symbols[index, count].each do |symbol|
+              bits = symbol & 15
+              sizes[(table << 8) | symbol] = length + bits
+              codes[(table << 8) | symbol] = code << bits
+              code += 1
+            end
+            index += count
+            code <<= 1
+          end
+        end
+        words = []
+        buffer = count = 0
+        @tokens.each do |token|
+          key = token >> 16
+          size = sizes[key]
+          buffer = (buffer << size) | codes[key] | (token & 0xFFFF)
+          count += size
+          next if count < 32
+
+          count -= 32
+          words << (buffer >> count)
+          buffer &= (1 << count) - 1
+        end
         # Ones fill the last byte.
-        rest = -@count % 8
-        bits = ((@buffer << rest) | ((1 << rest) - 1))
-        tail = [bits].pack("Q>").byteslice(8 - ((@count + rest) / 8)..)
-        (@words.pack("N*") << tail).gsub("\xFF".b, "\xFF\0".b)
+        rest = -count % 8
+        bits = ((buffer << rest) | ((1 << rest) - 1))
+        tail = [bits].pack("Q>").byteslice(8 - ((count + rest) / 8)..)
+        (words.pack("N*") << tail).gsub("\xFF".b, "\xFF\0".b)
       end
 
       # The width with the padding that fills the last blocks.
@@ -157,31 +209,19 @@ module Tessel
 
       def empty_block
         # No difference in brightness, and the end of the block.
-        put(6, 0b001010)
-      end
-
-      def put(size, bits)
-        @buffer = (@buffer << size) | bits
-        @count += size
-        return if @count < 32
-
-        @count -= 32
-        @words << (@buffer >> @count)
-        @buffer &= (1 << @count) - 1
+        @tokens << LUMA_AVERAGE << LUMA_DETAIL
       end
 
       # Writes the block whose first value is at the position, and returns its average.
-      def block(plane, position, stride, divisors, dc_codes, ac_codes, previous)
+      def block(plane, position, stride, divisors, average_table, detail_table, previous)
         values = transform(plane, position, stride)
         _, divisor, half = divisors[0]
         value = values[0]
         average = value.negative? ? -((half - value) / divisor) : (value + half) / divisor
         difference = average - previous
         size = difference.abs.bit_length
-        length, code = dc_codes[size]
-        put(length + size, (code << size) | (difference.negative? ? difference + (1 << size) - 1 : difference))
-        buffer = @buffer
-        count = @count
+        tokens = @tokens
+        tokens << (average_table | (size << 16) | (difference.negative? ? difference + (1 << size) - 1 : difference))
         zeros = 0
         k = 1
         while k < 64
@@ -191,15 +231,8 @@ module Tessel
             zeros += 1
           else
             while zeros > 15
-              length, code = ac_codes[0xF0]
-              buffer = (buffer << length) | code
-              count += length
+              tokens << (detail_table | 0xF00000)
               zeros -= 16
-              if count >= 32
-                count -= 32
-                @words << (buffer >> count)
-                buffer &= (1 << count) - 1
-              end
             end
             if value < 0
               value = (half - value) / divisor
@@ -209,21 +242,12 @@ module Tessel
               value = (value + half) / divisor
               size = value.bit_length
             end
-            length, code = ac_codes[(zeros << 4) | size]
-            buffer = (((buffer << length) | code) << size) | value
-            count += length + size
-            if count >= 32
-              count -= 32
-              @words << (buffer >> count)
-              buffer &= (1 << count) - 1
-            end
+            tokens << (detail_table | (zeros << 20) | (size << 16) | value)
             zeros = 0
           end
           k += 1
         end
-        @buffer = buffer
-        @count = count
-        put(*ac_codes[0]) if zeros > 0
+        tokens << detail_table if zeros > 0
         average
       end
 

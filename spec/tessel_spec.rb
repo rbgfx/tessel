@@ -736,12 +736,12 @@ RSpec.describe Tessel do
       expect(Tessel.decode(jpeg("35x18_420_base")).icc_profile).to be_nil
     end
 
-    it "writes the same files as cjpeg" do
+    it "writes the same files as cjpeg -optimize" do
       image = Tessel.decode(jpeg("35x18_rgb_base"))
       expect([30, 75, 90].map { |quality| Digest::SHA256.hexdigest(Tessel::JPEG.encode(image, quality: quality)) }).to eq(%w[
-        17d82d95c31f9b4d794bf3eb38123e4e36d2a0d89f1c4662e57540beb9a4452a
-        f2a36df616d45e423bf673bc76a8918d0d67eb12fc7c27d0d533522cf80ce79f
-        29e20cb90debc8c77af86a3b35cc9d181b6ab6de23ae909c7da889d253700741
+        0d7cbb21d2a3c14eb99bef14fd7763aee53423ce3a39f0c1bc1c60ff1d48c94e
+        7cc887a038077b6c08752f1bae63b2e99a718f55fd1b5ad0d2344caf2771f476
+        7f5f9135149aaaf8d481526114a90cb848e5bf4b8bba6f42bf34be809e909f72
       ])
     end
 
