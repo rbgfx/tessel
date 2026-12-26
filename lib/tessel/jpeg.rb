@@ -22,7 +22,7 @@ module Tessel
     private_constant :FRAMES, :NATURAL, :EMPTY, :CLAMP, :CENTERED, :RED, :BLUE, :GREEN_CB, :GREEN_CR
 
     # One color channel. Its size and its blocks do not count the padding, but the stride does.
-    Component = Struct.new(:id, :across, :down, :table, :width, :height, :columns, :rows, :stride, :quantization, :coefficients, :plane)
+    Component = Struct.new(:id, :across, :down, :table, :width, :height, :columns, :rows, :stride, :side, :quantization, :coefficients, :plane)
 
     # A Huffman table that finds a code by the next 16 bits. It keeps an entry for the bits that a file really has.
     class Huffman
@@ -114,9 +114,10 @@ module Tessel
 
     # Reads the parts of a file and holds what later parts need.
     class Decoder
-      def initialize(bytes, max_pixels)
+      def initialize(bytes, max_pixels, min_size)
         @bytes = bytes
         @max_pixels = max_pixels
+        @min_size = min_size
         @quantization = {}
         @huffman = {}
         @interval = @scans = 0
@@ -186,9 +187,17 @@ module Tessel
         # Every block takes at least one bit. This rejects a small file that claims a huge size before it takes memory.
         raise DecodeError, "truncated JPEG data" if @unit_columns * @unit_rows > @bytes.bytesize * 8
 
+        full_width, full_height = @width, @height
+        # The side of a block in the output. Smaller blocks make a smaller image.
+        @side = (@min_size && [1, 2, 4].find { |side| ceil(@width * side, 8) >= @min_size[0] && ceil(@height * side, 8) >= @min_size[1] }) || 8
+        @width, @height = ceil(@width * @side, 8), ceil(@height * @side, 8)
         @components = fields.map do |id, across, down, table|
-          width, height = ceil(@width * across, @across), ceil(@height * down, @down)
-          component = Component.new(id, across, down, table, width, height, ceil(width, 8), ceil(height, 8), @unit_columns * across)
+          # A channel with fewer samples keeps larger blocks where possible, which needs no stretching.
+          side = @side
+          side *= 2 while side < 8 && (@across * @side % (across * side * 2)).zero? && (@down * @side % (down * side * 2)).zero?
+          columns, rows = ceil(full_width * across, @across * 8), ceil(full_height * down, @down * 8)
+          width, height = ceil(full_width * across * side, @across * 8), ceil(full_height * down * side, @down * 8)
+          component = Component.new(id, across, down, table, width, height, columns, rows, @unit_columns * across, side)
           component.coefficients = Array.new(component.stride * @unit_rows * down * 64, 0) if progressive
           component
         end
@@ -277,10 +286,11 @@ module Tessel
         steps = blocks.map do |index, x, y|
           component = parts[index][0]
           across, down = single ? [1, 0] : [component.across, y]
+          side = component.side
           dc, ac = tables[index]
-          [index, across * 8, (down * component.stride * 64) + (x * 8), component.stride * 8, component.quantization, dc, dc.entries(:dc), ac, ac.entries(:ac)]
+          [index, across * side, (down * component.stride * side * side) + (x * side), component.stride * side, side, component.quantization, dc, dc.entries(:dc), ac, ac.entries(:ac)]
         end
-        lines = parts.map { |component, *| Array.new(component.stride * 64 * (single ? 1 : component.down), 0) }
+        lines = parts.map { |component, *| Array.new(component.stride * component.side * component.side * (single ? 1 : component.down), 0) }
         block = Array.new(65, 0)
         previous = [0] * parts.length
         stream = words.shift
@@ -297,7 +307,7 @@ module Tessel
               end
               left -= 1
             end
-            steps.each do |index, step, start, width, quantization, dc, dc_entries, ac, ac_entries|
+            steps.each do |index, step, start, width, side, quantization, dc, dc_entries, ac, ac_entries|
               if count < 28
                 word = stream[place] or raise DecodeError, "truncated JPEG data"
                 buffer = ((buffer & ((1 << count) - 1)) << 32) | word
@@ -344,9 +354,9 @@ module Tessel
                 k += 1
               end
               if flat
-                fill(block[0], lines[index], start + (column * step), width)
+                fill(block[0], lines[index], start + (column * step), width, side)
               else
-                inverse(block, lines[index], start + (column * step), width)
+                side == 8 ? inverse(block, lines[index], start + (column * step), width) : inverse_small(block, lines[index], start + (column * step), width, side)
                 block.fill(0)
               end
             end
@@ -493,21 +503,22 @@ module Tessel
         places = NATURAL.first(64)
         order = places.each_with_index.sort.map(&:last)
         factors = quantization.values_at(*order)
-        width = component.stride * 8
+        side = component.side
+        width = component.stride * side
         component.plane = +"".b
         component.rows.times do |row|
-          line = Array.new(width * 8, 0)
+          line = Array.new(width * side, 0)
           component.columns.times do |column|
             block = component.coefficients[((row * component.stride) + column) * 64, 64]
             if block[1, 63] == EMPTY
-              fill(block[0] * factors[0], line, column * 8, width)
+              fill(block[0] * factors[0], line, column * side, width, side)
             else
               index = 0
               while index < 64
                 block[index] *= factors[index]
                 index += 1
               end
-              inverse(block, line, column * 8, width)
+              side == 8 ? inverse(block, line, column * 8, width) : inverse_small(block, line, column * side, width, side)
             end
           end
           component.plane << line.pack("C*")
@@ -515,9 +526,9 @@ module Tessel
         component.coefficients = nil
       end
 
-      def fill(value, line, start, width)
+      def fill(value, line, start, width, side)
         value = CENTERED[((value + 4) >> 3) & 1023]
-        8.times { |row| line.fill(value, start + (row * width), 8) }
+        side.times { |row| line.fill(value, start + (row * width), side) }
       end
 
       # The accurate integer transform of libjpeg: first the columns of the block, then its rows.
@@ -606,6 +617,69 @@ module Tessel
         end
       end
 
+      # The transforms of libjpeg for smaller blocks. Each value is the average of the values that it stands for.
+      def inverse_small(block, line, start, width, side)
+        return fill(block[0], line, start, width, 1) if side == 1
+
+        side == 2 ? inverse_pairs(block, line, start, width) : inverse_quads(block, line, start, width)
+      end
+
+      def inverse_quads(block, line, start, width)
+        column = 0
+        while column < 8
+          b = block[column + 8]
+          c = block[column + 16]
+          d = block[column + 24]
+          f = block[column + 40]
+          g = block[column + 48]
+          h = block[column + 56]
+          sum = (block[column] << 14) + 2048
+          even = (c * 15_137) - (g * 6270)
+          odd0 = (b * 20_995) + (d * 7373) - (f * 4926) - (h * 4176)
+          odd1 = (b * 8697) - (d * 17_799) + (f * 11_893) - (h * 1730)
+          block[column] = (sum + even + odd0) >> 12
+          block[column + 8] = (sum - even + odd1) >> 12
+          block[column + 16] = (sum - even - odd1) >> 12
+          block[column + 24] = (sum + even - odd0) >> 12
+          column += column == 3 ? 2 : 1
+        end
+        row = 0
+        while row < 32
+          b = block[row + 1]
+          c = block[row + 2]
+          d = block[row + 3]
+          f = block[row + 5]
+          g = block[row + 6]
+          h = block[row + 7]
+          sum = (block[row] << 14) + 262_144
+          even = (c * 15_137) - (g * 6270)
+          odd0 = (b * 20_995) + (d * 7373) - (f * 4926) - (h * 4176)
+          odd1 = (b * 8697) - (d * 17_799) + (f * 11_893) - (h * 1730)
+          line[start] = CENTERED[((sum + even + odd0) >> 19) & 1023]
+          line[start + 1] = CENTERED[((sum - even + odd1) >> 19) & 1023]
+          line[start + 2] = CENTERED[((sum - even - odd1) >> 19) & 1023]
+          line[start + 3] = CENTERED[((sum + even - odd0) >> 19) & 1023]
+          start += width
+          row += 8
+        end
+      end
+
+      def inverse_pairs(block, line, start, width)
+        [0, 1, 3, 5, 7].each do |column|
+          sum = (block[column] << 15) + 4096
+          odd = (block[column + 8] * 29_692) - (block[column + 24] * 10_426) + (block[column + 40] * 6967) - (block[column + 56] * 5906)
+          block[column] = (sum + odd) >> 13
+          block[column + 8] = (sum - odd) >> 13
+        end
+        [0, 8].each do |row|
+          sum = (block[row] << 15) + 524_288
+          odd = (block[row + 1] * 29_692) - (block[row + 3] * 10_426) + (block[row + 5] * 6967) - (block[row + 7] * 5906)
+          line[start] = CENTERED[((sum + odd) >> 20) & 1023]
+          line[start + 1] = CENTERED[((sum - odd) >> 20) & 1023]
+          start += width
+        end
+      end
+
       # Files with four channels hold inks. Adobe programs store them inverted.
       def pixels
         ids = @components.map(&:id)
@@ -646,9 +720,9 @@ module Tessel
 
       # Returns the values of one row of the image. Smaller channels are smoothed as in libjpeg.
       def channel(component, y)
-        across, down = [@across, component.across], [@down, component.down]
-        near = y * component.down / @down
-        return stretch(row(component, near), component) if (across[0] != across[1] && (across[0] != across[1] * 2 || component.width < 3)) || (down[0] != down[1] && down[0] != down[1] * 2)
+        across, down = [@across * @side, component.across * component.side], [@down * @side, component.down * component.side]
+        near = y * down[1] / down[0]
+        return stretch(row(component, near), *across) if @side == 1 || (across[0] != across[1] && (across[0] != across[1] * 2 || component.width < 3)) || (down[0] != down[1] && down[0] != down[1] * 2)
 
         wide = across[0] != across[1]
         return wide ? widen(row(component, near)) : row(component, near) if down[0] == down[1]
@@ -662,11 +736,11 @@ module Tessel
       end
 
       def row(component, y)
-        component.plane.byteslice(y * component.stride * 8, component.width).unpack("C*")
+        component.plane.byteslice(y * component.stride * component.side, component.width).unpack("C*")
       end
 
-      def stretch(values, component)
-        component.across == @across ? values : Array.new(@width) { |x| values[x * component.across / @across] }
+      def stretch(values, full, across)
+        across == full ? values : Array.new(@width) { |x| values[x * across / full] }
       end
 
       def widen(values)
@@ -705,8 +779,12 @@ module Tessel
       Encoder.new(image, quality, background, icc_profile).encode
     end
 
-    def decode(bytes, max_pixels: 16384 * 16384)
-      Decoder.new(String(bytes).b, max_pixels).image
+    # With min_size: [width, height], a large image comes out at a half, a quarter, or an eighth of its size, but not
+    # smaller than that. This is faster than to decode all pixels and resize them.
+    def decode(bytes, max_pixels: 16384 * 16384, min_size: nil)
+      raise ArgumentError, "min_size must be a positive width and height" unless min_size.nil? || (min_size.is_a?(Array) && min_size.length == 2 && min_size.all? { |side| side.is_a?(Numeric) && side.positive? })
+
+      Decoder.new(String(bytes).b, max_pixels, min_size).image
     end
   end
 end

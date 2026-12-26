@@ -1,6 +1,8 @@
 module Tessel
   VERSION: String
 
+  def self.read: (String path, ?min_size: [Numeric, Numeric]?, **untyped) -> Image
+  def self.decode: (String bytes, ?min_size: [Numeric, Numeric]?, **untyped) -> Image
   def self.size: (String path) -> [Integer, Integer]
 
   class Image
@@ -14,7 +16,7 @@ module Tessel
 
   module JPEG
     def self.encode: (Image, ?quality: Integer, ?background: untyped, ?icc_profile: String?) -> String
-    def self.decode: (String, ?max_pixels: Integer) -> Image
+    def self.decode: (String, ?max_pixels: Integer, ?min_size: [Numeric, Numeric]?) -> Image
   end
 
   module Quantize

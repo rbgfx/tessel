@@ -398,12 +398,13 @@ module Tessel
 
   module_function
 
-  def decode(bytes, **options)
+  # Only JPEG files can come out smaller, so min_size changes nothing for the other formats.
+  def decode(bytes, min_size: nil, **options)
     bytes = String(bytes).b
     return PNG.decode(bytes, **options) if bytes.start_with?(SIGNATURE)
     return PPM.decode(bytes, **options) if bytes.start_with?("P3", "P6")
     return BMP.decode(bytes, **options) if bytes.start_with?("BM")
-    return JPEG.decode(bytes, **options) if bytes.start_with?("\xFF\xD8\xFF".b)
+    return JPEG.decode(bytes, min_size: min_size, **options) if bytes.start_with?("\xFF\xD8\xFF".b)
 
     raise UnsupportedError, "unknown image format"
   end

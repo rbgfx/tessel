@@ -151,6 +151,15 @@ size, which suits photos but blurs colored text. Transparent pixels are drawn ov
 Tessel.read("out.png").write("out.jpg", quality: 80, background: "#101827")
 ~~~
 
+To show a photo small, pass the size that you need. The photo comes out at a half, a
+quarter, or an eighth of its size, but not smaller than that, with the same pixels as
+`djpeg -scale` of libjpeg-turbo. A quarter of a photo of 12 megapixels takes about 1.5
+seconds. Other formats keep their size:
+
+~~~ruby
+small = Tessel.read("out.jpg", min_size: [400, 300])
+~~~
+
 Phones store many photos sideways and note in the Exif data how to turn them. PNG
 files converted from such photos keep that note, and viewers and browsers follow
 it. `Tessel.read` returns the pixels as stored, and `upright` turns them:

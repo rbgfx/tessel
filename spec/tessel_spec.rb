@@ -674,6 +674,23 @@ RSpec.describe Tessel do
       end
     end
 
+    fixtures.select { |_, fixture| fixture["reduced"] }.each do |name, fixture|
+      it "decodes #{name} at a half, a quarter, and an eighth of its size to the pixels of libjpeg-turbo" do
+        images = [[18, 9], [9, 5], [5, 3]].map { |size| Tessel.decode(jpeg(name), min_size: size) }
+        expect(images.map { |image| [image.width, image.height] }).to eq([[18, 9], [9, 5], [5, 3]])
+        expect(images.map { |image| Digest::SHA256.hexdigest(image.to_rgb_bytes)[0, 16] }).to eq(fixture["reduced"])
+      end
+    end
+
+    it "does not decode below min_size" do
+      size = ->(*min_size) { Tessel.decode(jpeg("35x18_420_base"), min_size: min_size).then { |image| [image.width, image.height] } }
+      expect([size[1, 1], size[1, 4], size[10, 1], size[19, 1], size[99, 99]]).to eq([[5, 3], [9, 5], [18, 9], [35, 18], [35, 18]])
+      expect(Tessel.decode(jpeg("35x18_cmyk"), min_size: [9, 5]).width).to eq(9)
+      expect(Tessel.decode(Tessel::PNG.encode(Tessel::Image.new(35, 18)), min_size: [1, 1]).width).to eq(35)
+      expect { size[0, 1] }.to raise_error(ArgumentError, /min_size/)
+      expect { Tessel.decode(jpeg("35x18_420_base"), min_size: [1, 1], max_pixels: 35 * 18 - 1) }.to raise_error(Tessel::LimitError)
+    end
+
     it "reads the orientation and the color profile" do
       exif = "Exif\0\0MM\0*".b + [8, 1, 0x112, 3, 1, 6, 0].pack("NnnnNnn")
       expect(Tessel.decode(with_segment(0xE1, exif)).upright.then { |image| [image.width, image.height] }).to eq([18, 35])
