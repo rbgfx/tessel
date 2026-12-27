@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Describe the whole public API in the RBS signatures. `Image.new`, `fill_rect`, `write`, and others were missing, so that a type checker rejected them.
+
 ## [0.6.1] - 2026-12-26
 
 - Write JPEG files that are 6 to 30% smaller, with the same pixels. The codes in a file now fit its image, as with `cjpeg -optimize`. Large images take up to 9% longer to write.

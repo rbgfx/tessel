@@ -1,29 +1,105 @@
 module Tessel
   VERSION: String
 
-  def self.read: (String path, ?min_size: [Numeric, Numeric]?, **untyped) -> Image
+  # The bytes at the start of each file.
+  SIGNATURE: String
+
+  # "#rgb", "#rrggbbaa", a CSS name, [red, green, blue], or [red, green, blue, alpha] from 0 to 255.
+  type color = String | Array[Integer] | _Color
+  type rgb = [Integer, Integer, Integer]
+  type blend = :copy | :alpha
+
+  interface _Color
+    def to_bytes: () -> Array[Integer]
+  end
+
+  # One byte for each pixel, where 255 covers it.
+  interface _Mask
+    def width: () -> Integer
+    def height: () -> Integer
+    def bytes: () -> String
+  end
+
+  class Error < StandardError
+  end
+
+  class DecodeError < ArgumentError
+    attr_reader offset: Integer?
+    attr_reader chunk: String?
+    def initialize: (String message, ?offset: Integer?, ?chunk: String?) -> void
+  end
+
+  class UnsupportedError < ArgumentError
+  end
+
+  class LimitError < ArgumentError
+  end
+
+  def self.read: (path, ?min_size: [Numeric, Numeric]?, **untyped) -> Image
   def self.decode: (String bytes, ?min_size: [Numeric, Numeric]?, **untyped) -> Image
-  def self.size: (String path) -> [Integer, Integer]
+  def self.size: (path) -> [Integer, Integer]
+
+  module Color
+    def self.pack: (color value) -> String
+  end
 
   class Image
+    attr_reader width: Integer
+    attr_reader height: Integer
+    attr_reader metadata: Hash[String, String]
     attr_accessor icc_profile: String?
+
+    def self.from_rgba: (Numeric width, Numeric height, String bytes, ?metadata: Hash[untyped, untyped], ?icc_profile: String?) -> Image
+    def initialize: (Numeric width, Numeric height, ?fill: color, ?metadata: Hash[untyped, untyped]) -> void
+
+    def bytes: () -> String
+    alias to_rgba_bytes bytes
+    def to_rgb_bytes: () -> String
+    def write: (path, **untyped options) -> String
+    def ==: (untyped other) -> bool
+
+    def []: (Numeric x, Numeric y) -> [Integer, Integer, Integer, Integer]?
+    def []=: (Numeric x, Numeric y, color) -> color
+    def clear: (color) -> self
+    def hspan: (Numeric x0, Numeric x1, Numeric y, color, ?blend: blend) -> self
+    def fill_rect: (Numeric x, Numeric y, Numeric width, Numeric height, color, ?blend: blend) -> self
+    def blit: (Image source, Numeric dx, Numeric dy, ?sx: Numeric, ?sy: Numeric, ?w: Numeric?, ?h: Numeric?, ?blend: blend) -> self
+    def blit_mask: (_Mask mask, Numeric dx, Numeric dy, color) -> self
+
+    def crop: (Numeric x, Numeric y, Numeric width, Numeric height) -> Image
+    def scale_nearest: (Numeric width, Numeric height) -> Image
+    def flip_horizontal: () -> Image
+    def flip_vertical: () -> Image
+    def rotate: (Numeric degrees) -> Image
     def orientation: () -> Integer
     def upright: () -> Image
-    def ==: (untyped other) -> bool
-    def flip_horizontal: () -> Image
-    def rotate: (Numeric degrees) -> Image
+  end
+
+  module PNG
+    def self.encode: (Image, ?color_type: Symbol, ?filter: Symbol, ?level: Integer, ?metadata: Hash[untyped, untyped], ?icc_profile: String?) -> String
+    def self.decode: (String, ?max_pixels: Integer, ?max_metadata_bytes: Integer, ?verify_crc: bool) -> Image
+  end
+
+  module PPM
+    def self.encode: (Image, ?binary: bool) -> String
+    def self.decode: (String, ?max_pixels: Integer) -> Image
+  end
+
+  module BMP
+    def self.encode: (Image) -> String
+    def self.decode: (String, ?max_pixels: Integer) -> Image
   end
 
   module JPEG
-    def self.encode: (Image, ?quality: Integer, ?background: untyped, ?icc_profile: String?) -> String
+    def self.encode: (Image, ?quality: Integer, ?background: color, ?icc_profile: String?) -> String
     def self.decode: (String, ?max_pixels: Integer, ?min_size: [Numeric, Numeric]?) -> Image
   end
 
   module Quantize
-    def self.palette_for: (Image | Array[Image], ?colors: Integer, ?sample_limit: Integer) -> Array[[Integer, Integer, Integer]]
-    def self.remap: (Image, ?colors: Integer, ?palette: Array[[Integer, Integer, Integer]]?, ?dither: Symbol, ?serpentine: bool) -> Image
-    def self.fixed_palette: () -> Array[[Integer, Integer, Integer]]
-    def self.web_safe_palette: () -> Array[[Integer, Integer, Integer]]
-    def self.quantize: (Image, ?colors: Integer, ?palette: Array[[Integer, Integer, Integer]]?, ?dither: Symbol, ?serpentine: bool) -> [String, Array[[Integer, Integer, Integer]]]
+    def self.palette_for: (Image | Array[Image], ?colors: Integer, ?sample_limit: Integer) -> Array[rgb]
+    def self.remap: (Image, ?colors: Integer, ?palette: Array[rgb]?, ?dither: Symbol, ?serpentine: bool) -> Image
+    def self.fixed_palette: () -> Array[rgb]
+    def self.web_safe_palette: () -> Array[rgb]
+    def self.quantize: (Image, ?colors: Integer, ?palette: Array[rgb]?, ?dither: Symbol, ?serpentine: bool) -> [String, Array[rgb]]
   end
 end
