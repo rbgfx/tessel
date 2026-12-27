@@ -197,22 +197,26 @@ module Tessel
     end
     private_class_method :validate_colors
 
+    # The box with the widest channel is split in the middle of its pixels. Of equal boxes the one with more pixels goes first.
     def median_cut(histogram, limit)
-      boxes = [measure_box(histogram.keys, histogram)]
+      boxes = [measure_box(histogram.keys, histogram.values.sum)]
       while boxes.length < limit
-        index = boxes.each_index.max_by { |box_index| [boxes[box_index][:range], boxes[box_index][:count], -box_index] }
-        colors, count, shift = boxes[index].values_at(:colors, :count, :shift)
+        index = boxes.each_index.max_by { |box_index| boxes[box_index][:priority] * limit - box_index }
+        colors, count, shift, sorted_by = boxes[index].values_at(:colors, :count, :shift, :sorted_by)
         break unless colors.length > 1
 
-        sorted = colors.sort_by { |color| (((color >> shift) & 255) << 24) | color }
+        unless shift == sorted_by
+          # Red is the highest byte of a color already.
+          colors = shift == 16 ? colors.sort : colors.map { |color| (((color >> shift) & 255) << 24) | color }.sort.map { |key| key & 0xffffff }
+        end
         midpoint = (count + 1) / 2
         seen = 0
-        split = sorted.index do |color|
-          seen += histogram[color]
-          seen >= midpoint
+        split = 1 + colors.index { |color| (seen += histogram[color]) >= midpoint }
+        if split == colors.length
+          split -= 1
+          seen -= histogram[colors.last]
         end
-        split = [[split + 1, 1].max, sorted.length - 1].min
-        boxes[index, 1] = [measure_box(sorted[0...split], histogram), measure_box(sorted[split..], histogram)]
+        boxes[index, 1] = [measure_box(colors[0...split], seen, shift), measure_box(colors[split..], count - seen, shift)]
       end
       boxes.map do |box|
         [16, 8, 0].map { |shift| (box[:colors].sum { |color| ((color >> shift) & 255) * histogram[color] }.to_f / box[:count]).round }
@@ -220,13 +224,15 @@ module Tessel
     end
     private_class_method :median_cut
 
-    def measure_box(colors, histogram)
-      ranges = [16, 8, 0].to_h do |shift|
-        minimum, maximum = colors.map { |color| (color >> shift) & 255 }.minmax
-        [shift, maximum - minimum]
+    def measure_box(colors, count, sorted_by = nil)
+      ranges = [16, 8, 0].map do |shift|
+        next (colors.last >> shift & 255) - (colors.first >> shift & 255) if shift == sorted_by
+
+        minimum, maximum = colors.map { |color| color >> shift & 255 }.minmax
+        maximum - minimum
       end
-      shift, range = ranges.max_by { |_, value| value }
-      { colors: colors, count: colors.sum { |color| histogram[color] }, shift: shift, range: range }
+      range = ranges.max
+      { colors: colors, count: count, shift: 16 - ranges.index(range) * 8, sorted_by: sorted_by, priority: (range << 40) + count }
     end
     private_class_method :measure_box
   end
