@@ -5,7 +5,7 @@ module Tessel
   SIGNATURE: String
 
   # "#rgb", "#rrggbbaa", a CSS name, [red, green, blue], or [red, green, blue, alpha] from 0 to 255.
-  type color = String | Array[Integer] | _Color
+  type color = String | Symbol | Array[Integer] | _Color
   type rgb = [Integer, Integer, Integer]
   type blend = :copy | :alpha
 

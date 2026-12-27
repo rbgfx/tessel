@@ -57,10 +57,12 @@ module Tessel
 
         raise ArgumentError, "color channels must be between 0 and 255"
       else
+        return pack(value.name) if value.is_a?(Symbol)
+
         if value.respond_to?(:to_bytes)
           Array(value.to_bytes)
         else
-          raise TypeError, "unsupported color: #{value.class}"
+          raise TypeError, "color must be a string such as \"tomato\" or \"#ff6347\", or an array such as [255, 99, 71], got #{value.inspect}"
         end
       end
       bytes = bytes.dup

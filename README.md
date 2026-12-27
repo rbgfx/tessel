@@ -75,7 +75,7 @@ puts "#{indices.bytesize} indexed pixels, #{palette.length} colors"
 Use <code>fill_rect</code>, <code>hspan</code>, <code>blit</code>, and
 <code>blit_mask</code> for drawing. Image operations clip to the surface
 boundaries. A color is an array of three or four channel values, a hex string
-(`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`), or a CSS name such as `"tomato"`.
+(`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`), or a CSS name such as `"tomato"` or `:tomato`.
 
 `fill_rect` and `hspan` replace the pixels, also with a translucent color. Pass
 `blend: :alpha` to see the picture through it, for example to darken a strip for a

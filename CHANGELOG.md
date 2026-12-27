@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Take the CSS color names as symbols too, such as `:tomato`, and show the accepted forms in the error for other values.
 - Choose the palette of many or large images in less time with `Quantize.palette_for`, which reads only the pixels that it samples.
 - Choose the colors of a palette in about 70% of the time for images with many colors, such as photos. The palette is the same. A GIF with a palette for each frame is written about 12% faster.
 - Copy small images, and images that lie partly outside of the other one, in about half of the time in `blit`.

@@ -111,6 +111,13 @@ RSpec.describe Tessel do
     expect { Tessel::Color.pack("#xyz") }.to raise_error(ArgumentError)
   end
 
+  it "takes color names as symbols, and shows the accepted forms for other values" do
+    expect(Tessel::Color.pack(:tomato)).to eq(Tessel::Color.pack("tomato"))
+    expect(Tessel::Image.new(1, 1, fill: :blue)[0, 0]).to eq([0, 0, 255, 255])
+    expect { Tessel::Color.pack(:reddish) }.to raise_error(ArgumentError, /CSS name.*"reddish"/)
+    expect { Tessel::Color.pack(0xff0000) }.to raise_error(TypeError, /"tomato".*\[255, 99, 71\], got 16711680/)
+  end
+
   it "expands short hex colors" do
     expect(Tessel::Color.pack("#fa0").bytes).to eq([255, 170, 0, 255])
     expect(Tessel::Color.pack("#fa08").bytes).to eq([255, 170, 0, 136])
