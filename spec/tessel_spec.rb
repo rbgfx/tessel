@@ -797,4 +797,17 @@ RSpec.describe Tessel do
     expect(Tessel::Quantize.fixed_palette.length).to eq(256)
     expect(Tessel::Quantize.web_safe_palette.length).to eq(216)
   end
+
+  it "blits only the part of an image that both images have" do
+    pixel = ->(value) { [value, 0, 0, 255].pack("C4") }
+    source = Tessel::Image.from_rgba(3, 3, (1..9).map(&pixel).join)
+    reds = ->(*place, **part) { Tessel::Image.new(3, 3).blit(source, *place, blend: :copy, **part).bytes.unpack("Cx3" * 9) }
+
+    expect(reds.call(-1, -2)).to eq([8, 9, 0, 0, 0, 0, 0, 0, 0])
+    expect(reds.call(1, 1, sx: -1, sy: 1)).to eq([0, 0, 0, 0, 0, 4, 0, 0, 7])
+    expect(reds.call(0, 0, sx: 1, sy: 1, w: 1, h: 9)).to eq([5, 0, 0, 8, 0, 0, 0, 0, 0])
+    [[3, 0], [0, 3], [-3, 0], [0, -3]].each { |place| expect(reds.call(*place)).to eq([0] * 9) }
+    expect(reds.call(0, 0, w: -1)).to eq([0] * 9)
+    expect(reds.call(0, 0, h: 10**12)).to eq([*1..9])
+  end
 end

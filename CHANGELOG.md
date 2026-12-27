@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Copy small images, and images that lie partly outside of the other one, in about half of the time in `blit`.
 - Describe the whole public API in the RBS signatures. `Image.new`, `fill_rect`, `write`, and others were missing, so that a type checker rejected them.
 
 ## [0.6.1] - 2026-12-26

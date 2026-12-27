@@ -238,29 +238,14 @@ module Tessel
       w = source.width - sx if w.nil?
       h = source.height - sy if h.nil?
       w, h = Integer(w), Integer(h)
-      (0...h).each do |row|
-        source_x = sx
-        target_x = dx
-        count = w
-        source_y = sy + row
-        target_y = dy + row
-        next unless source_y.between?(0, source.height - 1) && target_y.between?(0, @height - 1)
+      left = [-dx, -sx, 0].max
+      count = [w, @width - dx, source.width - sx].min - left
+      return self if count <= 0
 
-        if target_x.negative?
-          source_x -= target_x
-          count += target_x
-          target_x = 0
-        end
-        if source_x.negative?
-          target_x -= source_x
-          count += source_x
-          source_x = 0
-        end
-        count = [count, @width - target_x, source.width - source_x].min
-        next if count <= 0
-
-        span = source.instance_variable_get(:@data).byteslice((source_y * source.width + source_x) * 4, count * 4)
-        target = (target_y * @width + target_x) * 4
+      bytes = source.instance_variable_get(:@data)
+      ([-dy, -sy, 0].max...[h, @height - dy, source.height - sy].min).each do |row|
+        span = bytes.byteslice(((sy + row) * source.width + sx + left) * 4, count * 4)
+        target = ((dy + row) * @width + dx + left) * 4
         blend == :copy ? @data[target, span.bytesize] = span : blend_span(target, span)
       end
       self
