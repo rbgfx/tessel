@@ -30,12 +30,14 @@ module Tessel
       histogram = Hash.new(0)
       position = 0
       images.each do |image|
-        pixels = image.bytes.unpack("N*")
-        (-position % stride).step(pixels.length - 1, stride) do |index|
-          pixel = pixels[index]
+        length = image.width * image.height
+        # A few samples do not need all pixels as numbers.
+        pixels = (image.bytes.unpack("N*") if stride < 4)
+        (-position % stride).step(length - 1, stride) do |index|
+          pixel = pixels ? pixels[index] : image.bytes.unpack1("N", offset: index * 4)
           histogram[pixel >> 8] += 1 if (pixel & 255).positive?
         end
-        position += pixels.length
+        position += length
       end
       histogram[0] = 1 if histogram.empty?
       median_cut(histogram, colors)

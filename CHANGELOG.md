@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Choose the palette of many or large images in less time with `Quantize.palette_for`, which reads only the pixels that it samples.
 - Copy small images, and images that lie partly outside of the other one, in about half of the time in `blit`.
 - Describe the whole public API in the RBS signatures. `Image.new`, `fill_rect`, `write`, and others were missing, so that a type checker rejected them.
 
