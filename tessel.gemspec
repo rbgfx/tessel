@@ -9,7 +9,7 @@ Gem::Specification.new do |spec|
   spec.email = ["t.yudai92@gmail.com"]
 
   spec.summary = "PNG and RGBA8 image primitives for Ruby graphics"
-  spec.description = "A dependency-light PNG reader/writer and shared RGBA8 pixel surface."
+  spec.description = "Reads and writes PNG, JPEG, PPM, and BMP images, and draws on a shared RGBA8 pixel surface."
   spec.homepage = "https://github.com/rbgfx/tessel"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.1.0"
