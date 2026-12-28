@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Read, write, and reduce images inside of a `Ractor`, for example to use several cores on Windows, which has no `fork`. Writing a PNG raised a `Ractor::IsolationError`.
+- Read PGM (gray) and PBM (black and white) files, which scanners, OCR tools, and numeric software write.
 
 ## [0.6.2] - 2026-12-28
 

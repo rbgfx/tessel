@@ -276,6 +276,31 @@ RSpec.describe Tessel do
     expect { Tessel.decode("P3\n1 1\n255\n0 0 0 12") }.to raise_error(Tessel::DecodeError)
   end
 
+  it "reads gray PGM and black and white PBM files" do
+    grays = ->(bytes) { Tessel.decode(bytes.b).to_rgb_bytes.bytes.each_slice(3).map { |rgb| rgb.uniq.then { |values| values.one? ? values.first : rgb } } }
+    expect(grays.call("P5\n# a comment\n3 1\n255\n\x00\x80\xFF")).to eq([0, 128, 255])
+    expect(grays.call("P5 2 1 65535\n\x80\x80\xFF\xFF")).to eq([128, 255])
+    expect(grays.call("P5 3 1 15\n\x00\x08\x0F")).to eq([0, 136, 255])
+    expect(grays.call("P2\n3 1\n100\n0 50 # half\n100\n")).to eq([0, 128, 255])
+    # Each row of a PBM file starts with a new byte.
+    expect(grays.call("P4\n9 2\n\x80\x80\x7F\x00")).to eq([0, *[255] * 7, 0, 255, *[0] * 7, 255])
+    expect(grays.call("P1\n3 2\n1 0 1 # black, white, black\n011\n")).to eq([0, 255, 0, 255, 0, 0])
+    expect(grays.call("P5# a comment\n1 1 255\n\x07")).to eq([7])
+    expect(Tessel.decode("P4 1 1 \x80".b).bytes).to eq("\0\0\0\xFF".b)
+
+    ["P5 2 1 255\n1", "P5 1 1 255\n12", "P4 9 1\n1", "P1 2 1\n1", "P1 2 1\n12", "P1 1 1", "P2 1 1 9\n10", "P5 1 1 0\n1"].each do |broken|
+      expect { Tessel.decode(broken.b) }.to raise_error(Tessel::DecodeError)
+    end
+    expect { Tessel.decode("P7\nWIDTH 1\n") }.to raise_error(Tessel::UnsupportedError)
+    expect { Tessel.decode("P5 9 9 255\n", max_pixels: 80) }.to raise_error(Tessel::LimitError)
+
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "scan.pbm")
+      File.binwrite(path, "P4\n# scan\n9 2\n\0\0\0\0")
+      expect(Tessel.size(path)).to eq([9, 2])
+    end
+  end
+
   it "rejects malformed PNG text and decodes Latin-1 tEXt" do
     png = Tessel::PNG.encode(Tessel::Image.new(1, 1))
     header = png.byteslice(0, 33)

@@ -97,6 +97,10 @@ module Tessel
       bytes.unpack("a3" * (bytes.bytesize / 3)).join("\xFF".b) << 255
     end
 
+    def rgba_from_gray(bytes)
+      bytes.unpack("C*").map! { |value| (value * 0x01010100) | 0xFF }.pack("N*")
+    end
+
     def samples(row, width, bit_depth)
       return row.unpack("n*") if bit_depth == 16
       return row.bytes if bit_depth == 8
@@ -482,7 +486,7 @@ module Tessel
   def decode(bytes, min_size: nil, **options)
     bytes = String(bytes).b
     return PNG.decode(bytes, **options) if bytes.start_with?(SIGNATURE)
-    return PPM.decode(bytes, **options) if bytes.start_with?("P3", "P6")
+    return PPM.decode(bytes, **options) if bytes.match?(PPM::MAGIC)
     return BMP.decode(bytes, **options) if bytes.start_with?("BM")
     return JPEG.decode(bytes, min_size: min_size, **options) if bytes.start_with?("\xFF\xD8\xFF".b)
 
@@ -512,8 +516,8 @@ module Tessel
       elsif start.start_with?("BM")
         short = start.byteslice(14, 4) == "\x0C\0\0\0".b
         start.byteslice(18..)&.unpack(short ? "S<2" : "l<2")&.map { |side| side&.abs }
-      elsif start.start_with?("P3", "P6")
-        (start + file.read(65_536).to_s).match(/\AP[36]#{PPM_FIELD}#{PPM_FIELD}\s/n)&.captures&.map(&:to_i)
+      elsif start.match?(PPM::MAGIC)
+        (start + file.read(65_536).to_s).match(/\AP[1-6]#{PPM_FIELD}#{PPM_FIELD}\s/n)&.captures&.map(&:to_i)
       elsif start.start_with?("\xFF\xD8\xFF".b)
         jpeg_size(file) or raise DecodeError, "invalid JPEG header"
       else
@@ -1117,6 +1121,8 @@ module Tessel
   end
 
   module PPM
+    MAGIC = /\AP[1-6][\s#]/n
+
     module_function
 
     def encode(image, binary: true)
@@ -1128,10 +1134,13 @@ module Tessel
       end
     end
 
+    # Also reads the formats for gray (PGM) and for black and white images (PBM).
     def decode(bytes, max_pixels: 16384 * 16384)
       bytes = String(bytes).b
-      magic = bytes.byteslice(0, 2)
-      raise DecodeError, "invalid PPM" unless %w[P3 P6].include?(magic)
+      raise DecodeError, "invalid PPM" unless bytes.match?(MAGIC)
+      kind = bytes[1].to_i
+      channels = (kind % 3).zero? ? 3 : 1
+      bitmap = kind % 3 == 1
       cursor = 2
       token = lambda do
         loop do
@@ -1150,21 +1159,26 @@ module Tessel
         raise DecodeError, "invalid PPM number" unless value.match?(/\A\d+\z/)
         value.to_i
       end
-      width, height, max = 3.times.map { token.call }
+      width, height = token.call, token.call
+      max = bitmap ? 1 : token.call
       raise DecodeError, "invalid PPM dimensions" unless width.positive? && height.positive? && max.between?(1, 65_535)
       raise LimitError, "image exceeds pixel limit" if width * height > max_pixels
       raise DecodeError, "truncated PPM header" if cursor >= bytes.bytesize
       cursor += bytes.byteslice(cursor, 2) == "\r\n" ? 2 : 1
-      values = if magic == "P6"
+      if bitmap
+        return Image.from_rgba(width, height, Pixels.rgba_from_gray(gray_from_bits(bytes.byteslice(cursor..), width, height, packed: kind == 4)))
+      end
+
+      values = if kind > 3
         body = bytes.byteslice(cursor..)
-        expected = width * height * 3 * (max < 256 ? 1 : 2)
+        expected = width * height * channels * (max < 256 ? 1 : 2)
         raise DecodeError, "invalid PPM pixel data length" unless body.bytesize == expected
-        return Image.from_rgba(width, height, Pixels.rgba_from_rgb(body)) if max == 255
+        return Image.from_rgba(width, height, rgba(body, channels)) if max == 255
 
         max < 256 ? body.bytes : body.unpack("n*")
       else
         cursor -= 1
-        samples = Array.new(width * height * 3) { token.call }
+        samples = Array.new(width * height * channels) { token.call }
         tail = bytes.byteslice(cursor..)
         raise DecodeError, "extra PPM samples" unless tail.match?(/\A(?:\s+|\#[^\n]*(?:\n|\z))*\z/)
         samples
@@ -1173,11 +1187,29 @@ module Tessel
       if max != 255
         values.map! { |value| (value * 255.0 / max).round }
       end
-      Image.from_rgba(width, height, Pixels.rgba_from_rgb(values.pack("C*")))
+      Image.from_rgba(width, height, rgba(values.pack("C*"), channels))
     rescue StandardError => e
       raise e if e.is_a?(DecodeError) || e.is_a?(LimitError)
       raise DecodeError, "invalid PPM: #{e.message}"
     end
+
+    def rgba(samples, channels) = channels == 3 ? Pixels.rgba_from_rgb(samples) : Pixels.rgba_from_gray(samples)
+
+    # Returns a byte for each pixel. A bit that is set stands for black.
+    def gray_from_bits(data, width, height, packed:)
+      if packed
+        row_size = (width + 7) / 8 * 8
+        bits = data.unpack1("B*")
+        raise DecodeError, "invalid PBM pixel data length" unless bits.size == row_size * height
+
+        bits = Array.new(height) { |row| bits[row * row_size, width] }.join
+      else
+        bits = data.gsub(/#[^\n]*/n, "").gsub(/\s/n, "")
+        raise DecodeError, "invalid PBM pixel data" unless bits.size == width * height && bits.match?(/\A[01]*\z/)
+      end
+      bits.b.tr("01", "\xFF\x00".b)
+    end
+    private_class_method :rgba, :gray_from_bits
   end
 
   module BMP
