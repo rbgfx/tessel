@@ -180,8 +180,6 @@ module Tessel
         raise DecodeError, "invalid JPEG sampling factors" unless fields.all? { |_, across, down, _| across.between?(1, 4) && down.between?(1, 4) }
 
         @progressive = progressive
-        # A single channel has no other one to be smaller than.
-        fields = [[fields[0][0], 1, 1, fields[0][3]]] if count == 1
         @across, @down = fields.map { |field| field[1] }.max, fields.map { |field| field[2] }.max
         @unit_columns, @unit_rows = ceil(@width, 8 * @across), ceil(@height, 8 * @down)
         # Every block takes at least one bit. This rejects a small file that claims a huge size before it takes memory.

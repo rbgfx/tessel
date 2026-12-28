@@ -1795,6 +1795,84 @@ RSpec.describe Tessel do
       expect(colors(inks)).to eq([[[255] * 3, [0] * 3, [31] * 3]])
     end
 
+    # Coefficients that differ in number and size.
+    def coefficients(seed)
+      random = Random.new(seed)
+      dense, largest = [[0.06, 400], [0.2, 150], [1, 40]][seed % 3]
+      Array.new(64) { |place| place.zero? || random.rand < dense ? random.rand(-largest..largest) : 0 }
+    end
+
+    def digest(bytes) = Digest::SHA256.hexdigest(bytes)[0, 16]
+
+    # The digests are those of `djpeg -pnm -scale 8/8` to `1/8`, with an opaque alpha added.
+    it "decodes blocks to the pixels of djpeg even where a sum lies at the edge between two levels" do
+      # Each block notices when a certain factor or rounding of a transform is off by one.
+      seeds = [22, 424, 173, 865, 407, 384, 359, 489, 551, 809, 364, 4960, 544, 940, 430, 93, 513, 9600, 2692, 1059, 42, 1679, 1451, 161, 1969, 6704, 204, 163, 433, 492, 399, 208, 1231, 334, 859,
+               6577, 5879, 4151, 3237, 4954, 764, 19, 497, 1472, 20_155, 23_191, 98_855, 53_267, 98_567, 22_609]
+      file = PlainJPEG.new(400, 8, [{ across: 1, down: 1, blocks: [seeds.map { |seed| coefficients(seed) }] }]).to_s
+      expect([8, 4, 2, 1].map { |side| digest(Tessel::JPEG.decode(file, min_size: [50 * side, side]).bytes) }).to eq(%w[41ad81e97ac23a0d ea33fe63ec169ed5 91fce503c1445c3f 228112a52df9b85a])
+    end
+
+    it "decodes small images with fewer color samples to the pixels of djpeg" do
+      small, large = [*1..6, 16, 17].product([1, 2, 3, 16, 18]), [[17, 35], [33, 32]]
+      kinds = { [[1, 1]] * 3 => small, [[2, 1], [1, 1], [1, 1]] => small, [[1, 2], [1, 1], [1, 1]] => small, [[2, 2], [1, 1], [1, 1]] => small,
+                [[1, 4], [1, 2], [1, 1]] => large, [[4, 1], [2, 1], [1, 1]] => large, [[3, 2], [1, 1], [1, 2]] => large, [[2, 3], [2, 1], [1, 1]] => large }
+      digests = kinds.map do |factors, sizes_of_kind|
+        across, down = factors.transpose.map(&:max)
+        pixels = +"".b
+        sizes_of_kind.each_with_index do |(width, height), index|
+          random = Random.new(index)
+          channels = factors.map do |right, below|
+            columns, rows = PlainJPEG.columns(width, height, right, below, across, down)
+            { across: right, down: below, blocks: Array.new(rows) { Array.new(columns) { coefficients(random.rand(10_000)).map { |value| value / 2 } } } }
+          end
+          file = PlainJPEG.new(width, height, channels).to_s
+          sizes = [8, 4, 2, 1].map { |side| [width, height].map { |length| (length * side + 7) / 8 } }
+          pixels << Tessel::JPEG.decode(file).bytes
+          sizes.each_cons(2) { |size, smaller| pixels << Tessel::JPEG.decode(file, min_size: smaller).bytes if size != smaller }
+        end
+        digest(pixels)
+      end
+      expect(digests).to eq(%w[1060f5bdab6fb891 7632dd04b5343221 f4e4d557f7973a8d ec57a445fad123f3 feee8206db71f6dc 7b2b1242edd9b756 df2a1c4d8ea09478 4c59b2250de7f2a7])
+    end
+
+    it "picks the smallest size that covers the wanted one" do
+      [[35, 18], [18, 35], [16, 9]].each do |width, height|
+        file = PlainJPEG.new(width, height, [flat(Array.new((height + 7) / 8) { [128] * ((width + 7) / 8) })]).to_s
+        [*1..height].product([1, width / 2]).each do |high, wide|
+          side = [1, 2, 4, 8].find { |length| (width * length / 8r).ceil >= wide && (height * length / 8r).ceil >= high }
+          image = Tessel::JPEG.decode(file, min_size: [wide, high])
+          expect([image.width, image.height]).to eq([(width * side / 8r).ceil, (height * side / 8r).ceil]), "#{width}x#{height} for #{wide}x#{high}"
+        end
+      end
+    end
+
+    it "ignores the sampling factors of a single channel" do
+      random = Random.new(67)
+      blocks = random_blocks(random, 3, 5)
+      [false, true].product([[1, 1], [2, 2], [1, 4], [3, 1]]).each do |progressive, (across, down)|
+        file = PlainJPEG.new(24, 40, [{ across: 1, down: 1, blocks: blocks }], ids: [9], progressive: progressive).to_s
+        plain = PlainJPEG.new(24, 40, [{ across: 1, down: 1, blocks: blocks }]).to_s
+        frame = file.index([0xFF, progressive ? 0xC2 : 0xC0].pack("CC"))
+        file.setbyte(frame + 11, across * 16 + down)
+        [nil, [12, 20], [6, 10], [3, 5]].each { |size| expect(Tessel::JPEG.decode(file, min_size: size) == Tessel::JPEG.decode(plain, min_size: size)).to be(true), [progressive, across, down, size].inspect }
+      end
+    end
+
+    it "reads the largest values and the coarsest first scan of progressive files" do
+      random = Random.new(68)
+      blocks = random_blocks(random, 12, 6, largest: 1000, dense: 0.3)
+      files = [false, true].map { |progressive| PlainJPEG.new(96, 48, [{ across: 1, down: 1, blocks: blocks }], progressive: progressive) }
+      expect(Tessel::JPEG.decode(files[1].to_s)).to eq(Tessel::JPEG.decode(files[0].to_s))
+      coarse = PlainJPEG.new(24, 8, [{ across: 1, down: 1, blocks: [[-512, 256, 768].map { |value| [value, *[0] * 63] }] }], progressive: true)
+      coarse.scans = [[[0], 0, 0, 0, 8]]
+      expect(colors(coarse)).to eq([[[64] * 3, [160] * 3, [224] * 3]])
+      # Averages that jump by up to 4000 need codes of 16 bits and values of 12 bits.
+      jumps = [Array.new(400) { |index| [(index.even? ? -1 : 1) * random.rand(1024..2000), *Array.new(5) { random.rand(-3..3) }, *[0] * 58] }]
+      steep = [false, true].map { |progressive| Tessel::JPEG.decode(PlainJPEG.new(3200, 8, [{ across: 1, down: 1, blocks: jumps }], progressive: progressive).to_s) }
+      expect(steep[0]).to eq(steep[1])
+    end
+
     it "smooths a channel with half of the samples and repeats others" do
       gray = ->(columns, rows) { flat(Array.new(rows) { [128] * columns }) }
       row = ->(file, y) { image = Tessel::JPEG.decode(file.to_s); (0...image.width).map { |x| image[x, y][2] - 128 } }
@@ -1822,6 +1900,10 @@ RSpec.describe Tessel do
         change.call(0xDA, 0, "\0") => "invalid JPEG scan", change.call(0xDA, 0, "\5") => "invalid JPEG scan", change.call(0xDA, 0, "\2") => "invalid JPEG scan", change.call(0xDA, 1, "\7") => "invalid JPEG scan", change.call(0xDA, 2, "\x10") => "missing JPEG Huffman table", change.call(0xDA, 2, "\1") => "missing JPEG Huffman table",
         without.call(0xC0) => "JPEG scan before its frame", without.call(0xDB) => "missing JPEG quantization table", cut.call(0xDA) => "JPEG has no image data", cut.call(0xC0) => "JPEG has no image data", with.call([0xC0, [8, 8, 8, 1, 1, 17, 0].pack("CnnC4")]) => "JPEG has more than one frame",
         with.call([0xC4, "\0" * 16]) => "invalid JPEG Huffman table", with.call([0xDB, ""]) => nil, with.call([0xDD, "\0"]) => "invalid JPEG restart interval", with.call([0xC0, [8, 8, 8, 2, 1, 17, 0, 2, 17, 0].pack("CnnC7")]) => "unsupported JPEG: 2 channels",
+        with.call([0xC4, [1, 3, *[0] * 15, 1, 2, 3].pack("C*")]) => "invalid JPEG Huffman table", with.call([0xC4, [1, 1, 3, *[0] * 14, 1, 2, 3, 4].pack("C*")]) => "invalid JPEG Huffman table", with.call([0xC4, [1, 2, *[0] * 14, 1, 1, 2, 3].pack("C*")]) => "invalid JPEG Huffman table", with.call([0xC4, [1, 0, 4, 1, *[0] * 13, 1, 2, 3, 4, 5].pack("C*")]) => "invalid JPEG Huffman table",
+        with.call([0xC4, [1, 0, 4, *[0] * 14, 1, 2, 3, 4].pack("C*")]) => nil, with.call([0xDB, "\x20#{"\1" * 128}"]) => "invalid JPEG quantization table",
+        start.sub("\xFF\xC0\0\x0B".b, "\xFF\xC0\0\x0A".b).sub("\1\x11\0\xFF\xDA".b, "\1\x11\xFF\xDA".b) => "invalid JPEG frame", start.sub("\xFF\xC0\0\x0B".b, "\xFF\xC0\0\x0C".b).sub("\1\x11\0\xFF\xDA".b, "\1\x11\0\0\xFF\xDA".b) => nil,
+        start.sub("\xFF\xDA\0\x08\1\1\0\0\x3F\0".b, "\xFF\xDA\0\x07\1\1\0\0\x3F".b) => "invalid JPEG scan", start.sub("\xFF\xDA\0\x08\1\1\0".b, "\xFF\xDA\0\x10\5#{"\1\0" * 5}".b) => "invalid JPEG scan",
         start.byteslice(0, start.index("\xFF\xC0".b) + 3) => "truncated JPEG segment", start.byteslice(0, start.index("\xFF\xC0".b) + 9) => "truncated JPEG segment", change.call(0xC0, -2, "\0\1") => "truncated JPEG segment" }.each do |file, message|
         if message
           expect { Tessel::JPEG.decode(file) }.to raise_error(message.start_with?("unsupported") ? Tessel::UnsupportedError : Tessel::DecodeError, message)
@@ -1834,7 +1916,7 @@ RSpec.describe Tessel do
       end
       expect(Tessel::JPEG.decode(start.sub("\xFF\xC0".b, "\xFF\xC1".b)).width).to eq(16)
       # Bytes that are no marker, a marker without content, and fill bytes before a marker are skipped.
-      expect(colors(start.sub("\xFF\xDB".b, "ab\xFF\0\xFF\1\xFF\xD3\xFF\xFF\xFF\xDB".b))).to eq([[[10] * 3, [200] * 3]])
+      expect(colors(start.sub("\xFF\xDB".b, "ab\xFF\0\xFF\1\xFF\xD3\xFF\xD0\xFF\xFF\xFF\xD7\xFF\xD8\xFF\xDB".b))).to eq([[[10] * 3, [200] * 3]])
       expect(Tessel::JPEG.decode(start, max_pixels: 128).height).to eq(8)
       expect { Tessel::JPEG.decode(start, max_pixels: 127) }.to raise_error(Tessel::LimitError, "image exceeds pixel limit")
       [[1], [1, 2, 3], [0, 1], [1, 0], [-1, 5], [1, nil], "11", 5].each { |size| expect { Tessel::JPEG.decode(start, min_size: size) }.to raise_error(ArgumentError, "min_size must be a positive width and height") }
@@ -1958,6 +2040,35 @@ RSpec.describe Tessel do
       # Zeros that count past the end of the block do no harm.
       past = PlainJPEG::CODES[16][0xF1] + "1"
       expect(decode.call(zero + past * 5)[0, 0][3]).to eq(255)
+      # Nor do they in a scan of a part of the block.
+      expect(decode.call(past + finish, first: 1, last: 5, approximation: 6)).to eq(Tessel::Image.new(8, 8, fill: [128, 128, 128, 255]))
+      # The largest run of finished blocks takes 14 bits more, here with 29 bits read before and with others.
+      start, refine = [0x04, 0x10].map { |approximation| [0xFF, 0xDA, 8, 1, 1, 0, 1, 63, approximation].pack("CCnC*") }
+      wide = header.call(PlainJPEG.new(320, 8, [flat([[128] * 40])], progressive: true))
+      flat_blocks = PlainJPEG::CODES[16][0xE0] + "0" * 14
+      (0..20).each do |count|
+        bits = [PlainJPEG::CODES[16][1] + "1" + finish * count + flat_blocks + "1" * 64].pack("B*").gsub("\xFF".b, "\xFF\0".b)
+        image = Tessel::JPEG.decode(wide + start + bits)
+        expect([image[0, 0] == [128, 128, 128, 255], image.crop(8, 0, 312, 8)]).to eq([false, Tessel::Image.new(312, 8, fill: [128, 128, 128, 255])]), count.to_s
+        bits = [finish * count + flat_blocks + "1" * 64].pack("B*").gsub("\xFF".b, "\xFF\0".b)
+        expect(Tessel::JPEG.decode(wide + refine + bits)).to eq(Tessel::Image.new(320, 8, fill: [128, 128, 128, 255])), count.to_s
+      end
+      # A run of 16385 blocks ends right before one with a value.
+      large = header.call(PlainJPEG.new(1024, 1032, [flat([[128] * 128] * 129)], progressive: true)) + start
+      value = PlainJPEG::CODES[16][1] + "1"
+      bits = [value + finish * 15 + PlainJPEG::CODES[16][0xE0] + "0" * 13 + "1" + value + flat_blocks + "1" * 64].pack("B*").gsub("\xFF".b, "\xFF\0".b)
+      image = Tessel::JPEG.decode(large + bits + "\0" * 2048, min_size: [256, 258])
+      expect((0...image.bytes.bytesize / 4).select { |place| image.bytes.getbyte(place * 4) != 128 }.map { |place| place / 512 * 128 + place % 256 / 2 }.uniq).to eq([0, 16_400])
+      # No value has more than 12 bits.
+      long = [[0xC4, [0, 0, 1, 1, *[0] * 13, 12, 13].pack("C*")], [0xC4, [16, 0, 2, 1, *[0] * 13, 0, 12, 13].pack("C*")]]
+      coded = lambda do |bits, progressive, first = 0|
+        file = header.call(PlainJPEG.new(8, 8, single, progressive: progressive)) + long.map { |marker, content| [0xFF, marker, content.bytesize + 2].pack("CCn") + content }.join
+        file + [0xFF, 0xDA, 8, 1, 1, 0, first, progressive && first.zero? ? 0 : 63, 0].pack("CCnC*") + [bits.ljust(64, "0")].pack("B*")
+      end
+      { ["00" + "0" * 12 + "00", false] => nil, ["010", false] => 1, ["00" + "0" * 12 + "100", false] => 1, ["00", true] => nil, ["010", true] => 1, ["01" + "1" * 12 + "00", true, 1] => nil, ["100", true, 1] => 1 }.each do |arguments, fault|
+        read = -> { Tessel::JPEG.decode(coded.call(*arguments)) }
+        fault ? expect(&read).to(raise_error(Tessel::DecodeError, "invalid JPEG coefficient")) : expect(read.call.width).to(eq(8))
+      end
       restart = header.call(PlainJPEG.new(24, 8, [flat([[128, 128, 128]])], interval: 1)) + "\xFF\xDA\0\x08\1\1\0\0\x3F\0".b
       block = [(zero + finish).ljust(16, "1")].pack("B*").gsub("\xFF".b, "\xFF\0".b)
       expect(Tessel::JPEG.decode(restart + block + "\xFF\xD0".b + block + "\xFF\xFF\xD1".b + block).width).to eq(24)
@@ -1976,6 +2087,7 @@ RSpec.describe Tessel do
         Tessel::JPEG.decode(file.to_s).icc_profile
       end
       expect(read.call(3, part.call(2, 2, profile[20..]), part.call(1, 2, profile[0, 20]))).to eq(profile)
+      expect(read.call(3, part.call(1, 2, profile[0..-2]), part.call(2, 2, profile[-1]))).to eq(profile)
       expect(read.call(1, part.call(1, 1, profile), part.call(1, 1, "again"))).to eq(profile)
       expect(read.call(3, part.call(1, 1, ""), [0xE2, "MPF\0" + "x" * 20], part.call(1, 1, profile))).to eq(profile)
       expect([read.call(3, part.call(1, 1, profile.sub("RGB ", "CMYK"))), read.call(4, part.call(1, 1, profile)), read.call(3)]).to eq([nil, nil, nil])
