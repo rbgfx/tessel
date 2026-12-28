@@ -570,6 +570,31 @@ RSpec.describe Tessel do
     expect(result_palette).to eq(palette)
   end
 
+  it "gives each group of similar colors its mean, whichever channel tells the groups apart" do
+    groups = { [120, 30, 40] => 30, [124, 30, 40] => 10, [250, 30, 40] => 20, [250, 130, 40] => 19, [250, 130, 60] => 1 }
+    palettes = {
+      2 => [[121, 30, 40], [250, 80, 41]],
+      3 => [[121, 30, 40], [250, 30, 40], [250, 130, 41]],
+      4 => [[121, 30, 40], [250, 30, 40], [250, 130, 40], [250, 130, 60]],
+      9 => groups.keys
+    }
+    [0, 1, 2].permutation do |order|
+      pixels = groups.flat_map { |color, count| [[*color.values_at(*order), 255]] * count }
+      image = Tessel::Image.from_rgba(16, 5, pixels.rotate(7).flatten.pack("C*"))
+      palettes.each { |count, colors| expect(Tessel::Quantize.palette_for(image, colors: count)).to match_array(colors.map { |color| color.values_at(*order) }) }
+    end
+  end
+
+  it "takes the colors of a palette from evenly spaced pixels of all images" do
+    bands = lambda do |width|
+      Tessel::Image.from_rgba(width, 1, Array.new(width) { |x| (x % 10).zero? ? [x, 0, 0, 255] : [0, 0, 255, 255] }.flatten.pack("C*"))
+    end
+    expect(Tessel::Quantize.palette_for(bands.call(50), sample_limit: 5)).to match_array([0, 10, 20, 30, 40].map { |red| [red, 0, 0] })
+    expect(Tessel::Quantize.palette_for([bands.call(20), bands.call(20)], sample_limit: 4)).to contain_exactly([0, 0, 0], [10, 0, 0])
+    expect(Tessel::Quantize.palette_for([bands.call(5), Tessel::Image.from_rgba(15, 1, Array.new(15) { |x| [x, 9, 9, 255] }.flatten.pack("C*"))], sample_limit: 2)).to contain_exactly([0, 0, 0], [5, 9, 9])
+    expect(Tessel::Quantize.palette_for(bands.call(30), sample_limit: 10)).to include([0, 0, 255], [0, 0, 0])
+  end
+
   it "ignores fully transparent pixels when building palettes" do
     image = Tessel::Image.from_rgba(2, 1, [255, 255, 255, 0, 12, 34, 56, 255].pack("C*"))
     expect(Tessel::Quantize.palette_for(image)).to eq([[12, 34, 56]])
