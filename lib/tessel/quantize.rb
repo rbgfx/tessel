@@ -7,7 +7,7 @@ module Tessel
       [8, 56, 4, 52, 11, 59, 7, 55], [40, 24, 36, 20, 43, 27, 39, 23],
       [2, 50, 14, 62, 1, 49, 13, 61], [34, 18, 46, 30, 33, 17, 45, 29],
       [10, 58, 6, 54, 9, 57, 5, 53], [42, 26, 38, 22, 41, 25, 37, 21]
-    ].freeze
+    ].each(&:freeze).freeze
     CLAMPED = Array.new(1024) { |value| (value - 256).clamp(0, 255) }.freeze
     # For each place of the matrix, every channel value after its threshold is added.
     ORDERED = MATRIX.flatten.map { |level| Array.new(256) { |value| (value + ((level * 2 - 63) * 4).div(16)).clamp(0, 255) }.freeze }.freeze

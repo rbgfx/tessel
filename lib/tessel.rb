@@ -709,7 +709,7 @@ module Tessel
     end
 
     module Encoder
-      FILTERS = { none: [0], sub: [1], up: [2], average: [3], paeth: [4], adaptive: [0, 1, 2, 3, 4] }.freeze
+      FILTERS = { none: [0], sub: [1], up: [2], average: [3], paeth: [4], adaptive: [0, 1, 2, 3, 4] }.each_value(&:freeze).freeze
       NEGATIVE_BYTES = (128..255).map(&:chr).join.freeze
       BYTE_COSTS = NEGATIVE_BYTES.bytes.map { |byte| 256 - byte }.pack("C*").gsub(/[\\^-]/n) { |char| "\\#{char}" }.freeze
       private_constant :FILTERS, :NEGATIVE_BYTES, :BYTE_COSTS
@@ -830,7 +830,7 @@ module Tessel
     module Decoder
       module_function
 
-      ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]].freeze
+      ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]].each(&:freeze).freeze
       MAX_METADATA_BYTES = 1_048_576
       METADATA_LIMIT_MESSAGE = "PNG metadata exceeds limit; pass a larger max_metadata_bytes to read it"
       private_constant :METADATA_LIMIT_MESSAGE
@@ -1182,8 +1182,8 @@ module Tessel
 
   module BMP
     # Compression 1 and 2 are run lengths, and 3 is color masks.
-    COMPRESSIONS = { 1 => [0], 4 => [0, 2], 8 => [0, 1], 16 => [0, 3], 24 => [0], 32 => [0, 3] }.freeze
-    RGB555 = [[10, 31], [5, 31], [0, 31], nil].freeze
+    COMPRESSIONS = { 1 => [0], 4 => [0, 2], 8 => [0, 1], 16 => [0, 3], 24 => [0], 32 => [0, 3] }.each_value(&:freeze).freeze
+    RGB555 = [[10, 31], [5, 31], [0, 31], nil].each(&:freeze).freeze
     private_constant :COMPRESSIONS, :RGB555
 
     module_function

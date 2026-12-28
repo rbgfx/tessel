@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Read, write, and reduce images inside of a `Ractor`, for example to use several cores on Windows, which has no `fork`. Writing a PNG raised a `Ractor::IsolationError`.
+
 ## [0.6.2] - 2026-12-28
 
 - Take the CSS color names as symbols too, such as `:tomato`, and show the accepted forms in the error for other values.

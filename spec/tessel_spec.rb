@@ -5,6 +5,23 @@ RSpec.describe Tessel do
     expect(Tessel::VERSION).not_to be nil
   end
 
+  it "works inside of a Ractor", if: defined?(Ractor) && Ractor.method_defined?(:value) do
+    script = <<~RUBY
+      Warning[:experimental] = false
+      module Work
+        def self.call(image)
+          [Tessel::PNG.encode(image, filter: :adaptive), Tessel::JPEG.encode(image), Tessel::BMP.encode(image)].map do |bytes|
+            Tessel::Quantize.quantize(Tessel.decode(bytes), colors: 4, dither: :ordered)
+          end
+        end
+      end
+      image = Tessel::Image.new(9, 7, fill: "tomato").tap { |canvas| canvas.fill_rect(1, 2, 5, 3, "#1020ff") }
+      results = Array.new(2) { Ractor.new(image) { |copy| Work.call(copy) } }.map(&:value)
+      print results.all?(Work.call(image))
+    RUBY
+    expect(IO.popen([RbConfig.ruby, "-I#{File.expand_path("../lib", __dir__)}", "-rtessel", "-e", script], err: %i[child out], &:read)).to eq("true")
+  end
+
   it "round trips RGBA PNGs" do
     image = Tessel::Image.new(2, 2)
     image[0, 0] = [255, 0, 0, 255]
