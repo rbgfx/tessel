@@ -1086,6 +1086,30 @@ RSpec.describe Tessel do
       palette.each_index.min_by { |index| [palette[index].zip(color).sum { |a, b| (a - b)**2 }, index] }
     end
 
+    # The indexes that error diffusion chooses. Errors are kept in sixteenths, and are rounded down when they are added to a pixel.
+    def diffused(pixels, width, height, palette, serpentine)
+      errors = Array.new(height + 1) { Array.new(width + 2) { [0, 0, 0] } }
+      expected = []
+      height.times do |y|
+        backwards = serpentine && y.odd?
+        ahead = backwards ? -1 : 1
+        columns = backwards ? (width - 1).downto(0) : (0...width)
+        columns.each do |x|
+          *color, alpha = pixels[y * width + x]
+          wanted = alpha.zero? ? color : color.zip(errors[y][x + 1]).map { |value, error| (value + error.div(16)).clamp(0, 255) }
+          expected[y * width + x] = chosen = nearest(palette, wanted)
+          next if alpha.zero?
+
+          left = wanted.zip(palette[chosen]).map { |value, entry| value - entry }
+          [[ahead, 0, 7], [-ahead, 1, 3], [0, 1, 5], [ahead, 1, 1]].each do |across, down, weight|
+            place = errors[y + down][x + 1 + across]
+            3.times { |channel| place[channel] += left[channel] * weight }
+          end
+        end
+      end
+      expected
+    end
+
     it "gives each pixel the closest palette entry, and the first of equals" do
       random = Random.new(51)
       [1, 2, 3, 17, 64, 256].each do |count|
@@ -1116,28 +1140,36 @@ RSpec.describe Tessel do
       random = Random.new(53)
       [[[0, 0, 0], [255, 255, 255]], [[20, 10, 200], [250, 30, 0], [0, 240, 60], [128, 128, 128]], [0, 51, 102, 153, 204, 255].repeated_permutation(3).to_a].product([true, false], [[13, 9], [1, 5], [6, 1]]).each do |palette, serpentine, (width, height)|
         image, pixels = noise(width, height, random, alphas: [255, 255, 255, 9, 0])
-        # Errors are kept in sixteenths, and are rounded down when they are added to a pixel.
-        errors = Array.new(height + 1) { Array.new(width + 2) { [0, 0, 0] } }
-        expected = []
-        height.times do |y|
-          backwards = serpentine && y.odd?
-          ahead = backwards ? -1 : 1
-          columns = backwards ? (width - 1).downto(0) : (0...width)
-          columns.each do |x|
-            *color, alpha = pixels[y * width + x]
-            wanted = alpha.zero? ? color : color.zip(errors[y][x + 1]).map { |value, error| (value + error / 16r).floor.clamp(0, 255) }
-            expected[y * width + x] = chosen = nearest(palette, wanted)
-            next if alpha.zero?
-
-            left = wanted.zip(palette[chosen]).map { |value, entry| value - entry }
-            [[ahead, 0, 7], [-ahead, 1, 3], [0, 1, 5], [ahead, 1, 1]].each do |across, down, weight|
-              place = errors[y + down][x + 1 + across]
-              3.times { |channel| place[channel] += left[channel] * weight }
-            end
-          end
-        end
-        expect(Tessel::Quantize.quantize(image, palette: palette, dither: :floyd_steinberg, serpentine: serpentine)[0].bytes).to eq(expected), "#{palette.length} colors, #{width}x#{height}, #{serpentine}"
+        chosen = Tessel::Quantize.quantize(image, palette: palette, dither: :floyd_steinberg, serpentine: serpentine)[0].bytes
+        expect(chosen).to eq(diffused(pixels, width, height, palette, serpentine)), "#{palette.length} colors, #{width}x#{height}, #{serpentine}"
       end
+    end
+
+    it "spreads errors of one level, also when all pixels have the same color" do
+      random = Random.new(55)
+      colors = [0, 1, 2].repeated_permutation(3).to_a
+      images = colors.product(colors).each_with_index.map { |(color, entry), index| [Array.new(8) { [*color, index.odd? ? 1 : 255] }, [entry, colors.sample(random: random)]] }
+      images += Array.new(100) { [Array.new(8) { [*colors.sample(random: random), [0, 1, 255].sample(random: random)] }, colors.sample(2, random: random)] }
+      images << [[[0, 0, 1, 255]] * 8, [[0, 1, 255], [255, 0, 0]]]
+      # Of the error 9, seven sixteenths are 3 whole levels.
+      images << [[[0, 0, 9, 255], [0, 0, 6, 255]] + [[0, 0, 0, 255]] * 6, [[0, 0, 0], [0, 0, 19]]]
+      images.each do |pixels, palette|
+        chosen = Tessel::Quantize.quantize(Tessel::Image.from_rgba(4, 2, pixels.flatten.pack("C*")), palette: palette, dither: :floyd_steinberg)[0].bytes
+        expect(chosen).to eq(diffused(pixels, 4, 2, palette, true)), "#{palette} for #{pixels}"
+      end
+    end
+
+    it "tells neighboring colors apart" do
+      256.times do |level|
+        3.times do |channel|
+          color = [level] * 3
+          neighbors = [level - 1, level + 1].select { |value| value.between?(0, 255) }.map { |value| color.dup.tap { |other| other[channel] = value } }
+          image = Tessel::Image.from_rgba(1, 1, [*color, 255].pack("C*"))
+          neighbors.each { |other| expect(Tessel::Quantize.quantize(image, palette: [other, color])[0]).to eq("\1"), "#{color} and #{other}" }
+        end
+      end
+      dark = Tessel::Image.from_rgba(1, 1, "\0\0\1\xFF".b)
+      expect(Tessel::Quantize.quantize(dark, palette: [[255, 255, 230], [230, 255, 255]])[0]).to eq("\1")
     end
 
     it "splits the box with the widest channel until there are enough colors" do
@@ -1161,6 +1193,9 @@ RSpec.describe Tessel do
         expected = boxes.map { |box| box.transpose.map { |values| (values.sum.to_f / values.length).round } }.uniq
         expect(Tessel::Quantize.palette_for(image, colors: colors)).to eq(expected), "#{colors} colors, #{levels} levels"
       end
+      # The first of two equal boxes is split.
+      grays = Tessel::Image.from_rgba(4, 1, [0, 10, 100, 110].flat_map { |level| [level, level, level, 255] }.pack("C*"))
+      expect(Tessel::Quantize.palette_for(grays, colors: 3)).to eq([[0] * 3, [10] * 3, [105] * 3])
     end
 
     it "reads evenly spaced pixels of all images when there are more than the limit" do
@@ -1173,6 +1208,7 @@ RSpec.describe Tessel do
       end
       large = Tessel::Image.from_rgba(400, 251, [0, 0, 0, 255, 200, 0, 0, 255].pack("C*") * 50_200)
       expect(Tessel::Quantize.palette_for(large)).to eq([[0, 0, 0]])
+      expect(Tessel::Quantize.palette_for(large, sample_limit: 10**400)).to eq([[0, 0, 0], [200, 0, 0]])
     end
 
     it "has fixed palettes" do
@@ -1201,6 +1237,7 @@ RSpec.describe Tessel do
       reduced = Tessel::Quantize.remap(image, palette: [[255, 0, 0], [0, 0, 255]])
       expect(reduced.bytes.unpack("C*")).to eq([255, 0, 0, 255, 0, 0, 255, 70, 0, 0, 0, 0, 255, 0, 0, 1])
       expect([reduced.width, reduced.height, reduced.metadata, reduced.icc_profile]).to eq([4, 1, { "a" => "b" }, "profile"])
+      expect(Tessel::Quantize.remap(image, palette: [[1, 2, 3], [4, 5, 6]]).bytes.unpack("C*")).to eq([4, 5, 6, 255, 4, 5, 6, 70, 0, 0, 0, 0, 1, 2, 3, 1])
     end
   end
 
