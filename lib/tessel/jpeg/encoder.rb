@@ -192,7 +192,7 @@ module Tessel
 
       def flatten(pixel)
         alpha = pixel & 255
-        [24, 16, 8].each_with_index.sum { |shift, index| (((((pixel >> shift) & 255) * alpha) + (@background[index] * (255 - alpha)) + 127) / 255) << shift } | 255
+        [24, 16, 8].each_with_index.sum { |shift, index| (((((pixel >> shift) & 255) * alpha) + (@background[index] * (255 - alpha)) + 127) / 255) << shift }
       end
 
       def halve(upper, lower)

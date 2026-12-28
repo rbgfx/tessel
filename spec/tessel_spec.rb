@@ -1475,6 +1475,45 @@ RSpec.describe Tessel do
       ])
     end
 
+    # The files of `cjpeg -optimize -baseline`, from quality 90 on with `-sample 1x1`.
+    it "writes noise as cjpeg does, for each size, quality, and rounding" do
+      gray = ->(bytes) { bytes.unpack("C*").flat_map { |level| [level, level, level] }.pack("C*") }
+      noise = ->(seed, width, height) { [width, height, Random.new(seed).bytes(width * height * 3)] }
+      # Coefficients of these blocks lie at the edge between two numbers.
+      edges = [8, 40, gray.call([10_357, 8_435, 32_213, 191, 27_219].map { |seed| Random.new(seed).bytes(64) }.join)]
+      files = [3, 18, 49, 50, 51, 75, 90, 100].map { |quality| [noise.call(2, 61, 43), quality] }
+      files.push([noise.call(1, 24, 24), 75], [noise.call(4, 25, 41), 75], [noise.call(3, 120, 104), 100], [edges, 100], [noise.call(15, 8, 8), 100])
+      digests = files.map do |(width, height, colors), quality|
+        image = Tessel::Image.from_rgba(width, height, colors.unpack("a3" * (width * height)).join("\xFF".b) << "\xFF".b)
+        Digest::SHA256.hexdigest(Tessel::JPEG.encode(image, quality: quality))[0, 16]
+      end
+      expect(digests).to eq(%w[
+        3bdbd866914cba90 a91524ea90812b2c feb925482795c29a cedd46e08e8f9e4e 5fbec3d5fcf57063
+        6a869aea87263fb8 6eea572c148fa66a 8a3669c79313033b 99c2a7a91eedc94a 8790c5653b656fa0
+        8aaec7b68498e161 0f3dcc2760f8d38f e462aa5d337462ca
+      ])
+    end
+
+    it "keeps codes within 16 bits as cjpeg does" do
+      # Each symbol is about as frequent as all rarer ones together, which makes the codes as long as possible.
+      counts = [1]
+      counts << (counts[0...-1].sum * 1.02).ceil + 2 while counts.length < 18
+      counts.reverse!
+      ends = counts.delete_at(5)
+      steps = counts.each_with_index.flat_map { |count, index| [index < 11 ? [index, 1] : [index - 11, 2]] * count }.shuffle(random: Random.new(1))
+      blocks = [[0]]
+      steps.each do |zeros, value|
+        blocks << [0] if blocks.last.length + zeros + 1 > 64
+        blocks.last.concat([0] * zeros, [blocks.last.length.odd? ? value : -value])
+      end
+      blocks << [0] while blocks.length < ends || blocks.length % 16 != 0
+      blocks.each { |block| block.fill(0, block.length...64) }
+      file = Tessel::JPEG.encode(Tessel::Image.new(8, 8), quality: 90)
+      table = file.byteslice(file.index("\xFF\xDB".b) + 5, 64).bytes
+      image = Tessel::JPEG.decode(PlainJPEG.new(128, blocks.length / 2, [{ across: 1, down: 1, blocks: blocks.each_slice(16).to_a }], tables: { 0 => table }).to_s)
+      expect(Digest::SHA256.hexdigest(Tessel::JPEG.encode(image, quality: 90))[0, 16]).to eq("8f3a5bf6cfe266fb")
+    end
+
     it "draws translucent pixels over the background and keeps the color profile" do
       image = Tessel::Image.new(9, 9, fill: [255, 0, 0, 128])
       image.icc_profile = "#{"\0" * 16}RGB #{"x" * 70_000}".b
