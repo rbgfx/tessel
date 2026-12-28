@@ -5,6 +5,7 @@
 - Read, write, and reduce images inside of a `Ractor`, for example to use several cores on Windows, which has no `fork`. Writing a PNG raised a `Ractor::IsolationError`.
 - Read PGM (gray) and PBM (black and white) files, which scanners, OCR tools, and numeric software write.
 - Catch `DecodeError`, `UnsupportedError`, and `LimitError` with `rescue Tessel::Error` too. They are still kinds of `ArgumentError`.
+- Name the problem when `PNG.encode` gets something other than an image. It raised a `NoMethodError` for `metadata`.
 
 ## [0.6.2] - 2026-12-28
 

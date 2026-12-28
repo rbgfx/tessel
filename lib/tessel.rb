@@ -724,7 +724,6 @@ module Tessel
       module_function
 
       def encode(image, color_type: :rgba, filter: :none, level: Zlib::DEFAULT_COMPRESSION, metadata: image.metadata, icc_profile: image.icc_profile)
-        raise TypeError, "image must be a Tessel::Image" unless image.is_a?(Image)
         raise ArgumentError, "PNG dimensions must be positive" unless image.width.positive? && image.height.positive?
         color_type = lossless_color_type(image, icc_profile) if color_type.to_sym == :auto
         type = { grayscale: 0, gray: 0, rgb: 2, palette: 3, gray_alpha: 4, rgba: 6 }.fetch(color_type.to_sym) { raise UnsupportedError, "unsupported PNG color type" }
@@ -1115,6 +1114,8 @@ module Tessel
     module_function
 
     def encode(image, **options)
+      raise TypeError, "image must be a Tessel::Image" unless image.is_a?(Image)
+
       Encoder.encode(image, **options)
     end
 
