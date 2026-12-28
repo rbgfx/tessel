@@ -95,8 +95,6 @@ module Tessel
     module_function
 
     def rgba_from_rgb(bytes)
-      return "".b if bytes.empty?
-
       bytes.unpack("a3" * (bytes.bytesize / 3)).join("\xFF".b) << 255
     end
 
@@ -996,8 +994,6 @@ module Tessel
       private_class_method :parse
 
       def pass_size(size, start, step)
-        return 0 if start >= size
-
         (size - start + step - 1) / step
       end
       private_class_method :pass_size
@@ -1046,7 +1042,6 @@ module Tessel
           when "tEXt", "zTXt"
             key, value = data.split("\0", 2)
             raise DecodeError, "invalid PNG #{type} chunk" unless key && !key.empty? && value
-            raise LimitError, METADATA_LIMIT_MESSAGE if key.bytesize > remaining
             if type == "zTXt"
               raise DecodeError, "invalid PNG zTXt compression" unless value.getbyte(0) == 0
               value = inflate_metadata(value.byteslice(1..), remaining - key.bytesize)
@@ -1064,7 +1059,6 @@ module Tessel
             translated_end = text.index("\0", language_end + 1) if language_end
             raise DecodeError, "invalid PNG iTXt chunk" unless translated_end
             value = text.byteslice(translated_end + 1..)
-            raise LimitError, METADATA_LIMIT_MESSAGE if key.bytesize > remaining
             value = inflate_metadata(value, remaining - key.bytesize) if compressed == 1
             raise LimitError, METADATA_LIMIT_MESSAGE if value.bytesize > remaining - key.bytesize
             remaining -= key.bytesize + value.bytesize
@@ -1225,8 +1219,7 @@ module Tessel
     module_function
 
     def encode(image)
-      row_size = (image.width * 4 + 3) & ~3
-      pixel_size = row_size * image.height
+      pixel_size = image.width * 4 * image.height
       header = "BM".b + [54 + pixel_size, 0, 0, 54].pack("L<S<S<L<")
       info = [40, image.width, image.height, 1, 32, 0, pixel_size, 2835, 2835, 0, 0].pack("L<l<l<S<S<L<L<l<l<L<L<")
       pixels = (image.height - 1).downto(0).map do |y|

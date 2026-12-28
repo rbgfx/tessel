@@ -320,6 +320,10 @@ RSpec.describe Tessel do
     unused = Tessel::Image.from_rgba(2, 1, [200, 100, 50, 0, 0, 0, 0, 0].pack("C*"))
     expect(Tessel.decode(Tessel::BMP.encode(unused)).bytes.bytes).to eq([200, 100, 50, 255, 0, 0, 0, 255])
 
+    { [0, 0, 1, 0] => 255, [255, 255, 255, 0] => 255, [0, 0, 0, 1] => 1, [9, 9, 9, 255] => 255, [9, 9, 9, 254] => 254 }.each do |color, alpha|
+      expect(Tessel.decode(Tessel::BMP.encode(Tessel::Image.new(1, 1, fill: color)))[0, 0]).to eq([*color.first(3), alpha])
+    end
+
     clear = Tessel::Image.new(2, 1)
     expect(Tessel.decode(Tessel::BMP.encode(clear)).bytes).to eq(clear.bytes)
   end
@@ -368,7 +372,7 @@ RSpec.describe Tessel do
 
   it "reads BMP files of every depth in both row orders" do
     random = Random.new(41)
-    [1, 4, 8, 16, 24, 32].product([[1, 1], [7, 3], [8, 2], [9, 5]], [false, true]).each do |depth, (width, height), top_down|
+    [1, 4, 8, 16, 24, 32].product([[1, 1], [7, 3], [8, 2], [9, 5], [33, 2]], [false, true]).each do |depth, (width, height), top_down|
       palette = Array.new(depth <= 8 ? [1 << depth, 200].min : 0) { Array.new(3) { random.rand(256) } }
       rows = Array.new(height) { Array.new(width) { random.rand(palette.empty? ? 1 << depth : palette.length) } }
       expected = rows.flatten.flat_map do |pixel|
@@ -410,6 +414,23 @@ RSpec.describe Tessel do
       patch.call(good, 30, "L<", 1) => "unsupported BMP: 32 bits per pixel, compression 1", bmp_file(1, [[1]], 16, masks: [0, 0x7e0, 0x1f]) => "unsupported BMP color masks" }.each do |bytes, message|
       expect { Tessel::BMP.decode(bytes) }.to raise_error(Tessel::UnsupportedError, message)
     end
+    # Two bits per color do not need more colors than four, and a palette ends before the pixels.
+    two = bmp_file(2, [[0, 1]], 1, palette: [[1, 2, 3], [4, 5, 6]])
+    far = two.byteslice(0, 62) + "\0" * 16 + two.byteslice(62..)
+    far[10, 4] = [78].pack("L<")
+    expect(Tessel::BMP.decode(far)[1, 0]).to eq([4, 5, 6, 255])
+    [patch.call(far, 46, "L<", 3), patch.call(two, 14, "L<", 41)].each { |bytes| expect { Tessel::BMP.decode(bytes) }.to raise_error(Tessel::DecodeError, "invalid BMP palette") }
+    short = "BM".b + [0, 0, 32].pack("L<3") + [12, 2, 1, 1, 1].pack("L<S<4") + [3, 2, 1, 6, 5, 4].pack("C*") + "\x40\0\0\0".b
+    expect(Tessel::BMP.decode(short).bytes.bytes).to eq([1, 2, 3, 255, 4, 5, 6, 255])
+    [short.byteslice(0, 24), patch.call(short, 10, "L<", 25), patch.call(short, 10, "L<", 37)].each { |bytes| expect { Tessel::BMP.decode(bytes) }.to raise_error(Tessel::DecodeError, "invalid BMP") }
+    expect(Tessel::BMP.decode(patch.call(short, 10, "L<", 34) + "\x40\0\0\0".b).width).to eq(2)
+    runs = lambda do |data|
+      bytes = bmp_file(9, [[0] * 9], 8, palette: Array.new(10) { |index| [index] * 3 })
+      bytes[30, 4] = [1].pack("L<")
+      bytes.byteslice(0, 94) + data
+    end
+    expect(Tessel::BMP.decode(runs.call([0, 9, *1..9, 0, 0, 1].pack("C*"))).bytes.unpack("Cx3" * 9)).to eq([*1..9])
+    expect { Tessel::BMP.decode(runs.call([0, 9, *1..8].pack("C*"))) }.to raise_error(Tessel::DecodeError, "truncated BMP pixel data")
     expect(Tessel::BMP.decode(good, max_pixels: 4).width).to eq(2)
     expect { Tessel::BMP.decode(good, max_pixels: 3) }.to raise_error(Tessel::LimitError, "image exceeds pixel limit")
   end
@@ -810,6 +831,92 @@ RSpec.describe Tessel do
     [45, 90.5, Float::NAN, Float::INFINITY, nil, "90"].each { |degrees| expect { image.rotate(degrees) }.to raise_error(ArgumentError, /multiple of 90/) }
   end
 
+  it "turns whole images upside down" do
+    image = Tessel::Image.from_rgba(3, 4, Random.new(71).bytes(48), metadata: { "a" => "b" })
+    flipped = image.flip_vertical
+    expect(flipped.bytes).to eq(image.bytes.unpack("a12" * 4).reverse.join)
+    expect(flipped.metadata).to eq("a" => "b")
+  end
+
+  it "takes numbers with fractions and texts of numbers as positions, and returns the image" do
+    image = Tessel::Image.from_rgba("3", 4.9, Random.new(72).bytes(48).force_encoding("UTF-8"))
+    expect([image.width, image.height, image.bytes.encoding]).to eq([3, 4, Encoding::BINARY])
+    expect([image[1.9, 2.9], image["1", "2"]]).to eq([image[1, 2]] * 2)
+    [->(one) { one[1.9, 2.9] = "red" }, ->(one) { one[1, 2] = "red" }].map { |draw| image.dup.tap(&draw) }.then { |a, b| expect(a).to eq(b) }
+    drawn = lambda do |*numbers|
+      mask = Struct.new(:width, :height, :bytes).new(2, 2, "\xFF".b * 4)
+      a, b, c, d = numbers
+      [image.dup.fill_rect(a, b, c, d, "blue"), image.dup.blit(image, a, b, sx: a, sy: b, w: c, h: d), image.dup.blit_mask(mask, a, b, "red"), image.scale_nearest(c, d), image.crop(a, b, c, d), image.dup.hspan(a, c, b, "lime")]
+    end
+    expect(drawn.call(1.9, 1.9, 2.9, 2.9)).to eq(drawn.call(1, 1, 2, 2))
+    expect(image.hspan(0, 1, 1, "lime")).to equal(image)
+    expect(image.clear("tomato")).to equal(image)
+    [[-1, 0], [0, -1]].each { |sides| expect { Tessel::Image.from_rgba(*sides, "") }.to raise_error(ArgumentError, "width and height must be non-negative") }
+  end
+
+  it "draws a span in one row, and nothing for a mask without pixels" do
+    image = Tessel::Image.new(4, 3).hspan(1, 2, 1, "red")
+    expect((0...12).select { |place| image[place % 4, place / 4][3].positive? }).to eq([5, 6])
+    empty = Struct.new(:width, :height, :bytes).new(0, 0, "")
+    expect(image.dup.blit_mask(empty, 0, 0, "red")).to eq(image)
+  end
+
+  it "draws a single covered pixel over translucent pixels like any other" do
+    mask = Struct.new(:width, :height, :bytes).new(1, 1, "\x80".b)
+    [[255, 255, 255, 40], [0, 0, 0, 254], [255, 0, 255, 255]].each do |below|
+      image = Tessel::Image.new(2, 1, fill: below).blit_mask(mask, 1, 0, [200, 10, 60, 255])
+      expected = Tessel::Image.new(2, 1, fill: below).blit(Tessel::Image.new(1, 1, fill: [200, 10, 60, 128]), 1, 0)
+      expect(image).to eq(expected)
+    end
+  end
+
+  it "checks the colors of other objects and leaves them as they are" do
+    color = Struct.new(:to_bytes)
+    three = color.new([1, 2, 3])
+    2.times { expect(Tessel::Color.pack(three).bytes).to eq([1, 2, 3, 255]) }
+    expect(three.to_bytes).to eq([1, 2, 3])
+    [[0, 0, -1], [0, 256, 0]].each { |channels| expect { Tessel::Color.pack(color.new(channels)) }.to raise_error(ArgumentError, "color channels must be between 0 and 255") }
+  end
+
+  it "reads files whose bytes are marked as text" do
+    image = Tessel::Image.from_rgba(5, 3, Random.new(73).bytes(60).gsub(/(...)./mn) { $1 + "\xFF".b })
+    { png: Tessel::PNG, ppm: Tessel::PPM, bmp: Tessel::BMP }.each_value do |format|
+      bytes = format.encode(image).dup.force_encoding("UTF-8")
+      expect([Tessel.decode(bytes), format.decode(bytes)]).to eq([image, image])
+    end
+  end
+
+  it "exchanges pixels with rbgl" do
+    Dir.mktmpdir do |directory|
+      # The parts of rbgl and larb that it uses.
+      File.write(File.join(directory, "rbgl.rb"), <<~RUBY)
+        module Larb
+          Color = Struct.new(:r, :g, :b, :a) { def self.rgba(...) = new(...) }
+        end
+        module RBGL
+          module Engine
+            Texture = Struct.new(:width, :height, :colors)
+            Framebuffer = Struct.new(:width, :height, :to_rgba_bytes)
+          end
+        end
+      RUBY
+      adapter = File.expand_path("../lib/tessel/rbgl.rb", __dir__)
+      begin
+        $LOAD_PATH.unshift(directory)
+        load adapter
+        image = Tessel::Image.from_rgba(2, 1, [0, 51, 102, 153, 204, 255, 0, 255].pack("C*"))
+        file = image.write(File.join(directory, "a.png"))
+        textures = [RBGL::Engine::Texture.from_image(image), RBGL::Engine::Texture.from_png(file)]
+        expect(textures.map { |texture| [texture.width, texture.height, texture.colors.map(&:to_a)] }).to eq([[2, 1, [[0.0, 0.2, 0.4, 0.6], [0.8, 1.0, 0.0, 1.0]]]] * 2)
+        expect(RBGL::Engine::Framebuffer.new(2, 1, image.bytes).to_image).to eq(image)
+      ensure
+        $LOAD_PATH.delete(directory)
+        $LOADED_FEATURES.reject! { |feature| feature.end_with?("/rbgl.rb") && File.dirname(feature) == File.realpath(directory) }
+        %i[RBGL Larb].each { |name| Object.send(:remove_const, name) if Object.const_defined?(name, false) }
+      end
+    end
+  end
+
   it "scales to the nearest source pixel in both directions" do
     image = Tessel::Image.from_rgba(3, 2, Array.new(6) { |i| [i, 0, 0, 255] }.flatten.pack("C*"), metadata: { "a" => "b" })
     red = ->(scaled) { scaled.bytes.unpack("C*").each_slice(4).map(&:first) }
@@ -826,6 +933,29 @@ RSpec.describe Tessel do
       expect(Tessel.decode(Tessel::PNG.encode(translucent, filter: filter)).bytes).to eq(translucent.bytes)
       expect(Tessel.decode(Tessel::PNG.encode(opaque, filter: filter, color_type: :rgb)).bytes).to eq(opaque.bytes)
     end
+  end
+
+  it "round trips gray images and palettes of every width through each PNG filter" do
+    random = Random.new(74)
+    (1..35).each do |width|
+      grays = Array.new(width * 3) { [random.rand(256)] * 3 }
+      images = { gray: Tessel::Image.from_rgba(width, 3, grays.flat_map { |gray| [*gray, 255] }.pack("C*")), gray_alpha: Tessel::Image.from_rgba(width, 3, grays.flat_map { |gray| [*gray, random.rand(256)] }.pack("C*")) }
+      images[:palette] = images[:gray_alpha]
+      images.each do |type, image|
+        %i[sub up average paeth adaptive].each { |filter| expect(Tessel.decode(Tessel::PNG.encode(image, filter: filter, color_type: type))).to eq(image), "#{type} #{filter} #{width}" }
+      end
+    end
+  end
+
+  it "picks the smallest color type that keeps every pixel" do
+    type = ->(colors, **options) { Tessel::PNG.encode(Tessel::Image.from_rgba(colors.length, 1, colors.flatten.pack("C*")), color_type: :auto, **options).then { |bytes| [bytes.getbyte(25), bytes.getbyte(24)] } }
+    grays = ->(count, alpha = 255) { Array.new(count) { |level| [level % 256] * 3 + [alpha == 255 ? 255 : 254 - level / 256] } }
+    reds = ->(count, alpha = 255) { Array.new(count) { |level| [level % 256, level / 256, 0, alpha] } }
+    expect([grays.call(16), grays.call(17), grays.call(256, 0), grays.call(257, 0), reds.call(256), reds.call(257), reds.call(257, 9)].map(&type)).to eq([[3, 4], [0, 8], [3, 8], [4, 8], [3, 8], [2, 8], [6, 8]])
+    # A gray file cannot hold an RGB profile.
+    expect(type.call(grays.call(17), icc_profile: "profile")).to eq([3, 8])
+    image = Tessel::Image.from_rgba(17, 1, grays.call(17).flatten.pack("C*"))
+    expect(%i[gray gray_alpha rgb rgba palette].map { |kind| Tessel::PNG.encode(image, color_type: kind, icc_profile: "profile").include?("iCCP") }).to eq([false, false, true, true, true])
   end
 
   it "filters every byte as the PNG specification defines" do
@@ -1011,6 +1141,34 @@ RSpec.describe Tessel do
       expect(problem.call(write_png([1, 1, 8, 2, 0, 0, 0], Zlib.deflate("\0\1\2\3"), { "tRNS" => "\0" * 6, "PLTE" => "\0" * 3 }))).to eq(["invalid PNG chunk order", nil, nil])
     end
 
+    it "reads the largest height, much data, and unknown chunks that are not needed" do
+      tall = ->(height) { write_png([1, height, 1, 0, 0, 0, 0], Zlib.deflate("\0\x80".b * height)) }
+      expect(Tessel.decode(tall.call(16_384)).height).to eq(16_384)
+      expect { Tessel.decode(tall.call(16_385)) }.to raise_error(Tessel::LimitError, "PNG dimensions exceed limit")
+      noise = Random.new(75).bytes(101 * 100)
+      expect(Tessel.decode(write_png([800, 100, 1, 0, 0, 0, 0], Zlib.deflate(noise.gsub(/(.{100})./mn) { "\0".b + $1 }, 0), {}, 70_000)).bytes.unpack("Cx3" * 80_000)).to eq(noise.unpack("B800x" * 100).join.each_char.map { |bit| bit.to_i * 255 })
+      large = Tessel::Image.from_rgba(120, 100, Random.new(76).bytes(48_000))
+      expect(Tessel.decode(Tessel::PNG.encode(large))).to eq(large)
+      pixel = Zlib.deflate("\0\1\2\3\4")
+      expect(Tessel.decode(write_png([1, 1, 8, 6, 0, 0, 0], pixel, { "aaAa" => "x", "zzZz" => "" }))[0, 0]).to eq([1, 2, 3, 4])
+      expect { Tessel.decode(write_png([1, 1, 8, 6, 0, 0, 0], pixel, { "AaAa" => "x" })) }.to raise_error(Tessel::UnsupportedError, "unknown critical PNG chunk")
+      empty = write_png([1, 1, 8, 2, 0, 0, 0], pixel).sub(/....IDAT.{17}/mn, "\0\0\0\0IDAT".b + [Zlib.crc32("IDAT")].pack("N"))
+      without = write_png([1, 1, 8, 2, 0, 0, 0], "", { "PLTE" => "\0\0\0" })
+      [empty, without].each { |bytes| expect { Tessel.decode(bytes) }.to raise_error(Tessel::DecodeError, "PNG is missing IDAT") }
+    end
+
+    it "rounds samples of 16 bits to the nearest of 8 bits" do
+      # The samples around each edge between two levels.
+      samples = (0..254).flat_map { |level| [127, 128, 129, 130].map { |offset| level * 257 + offset } }
+      image = Tessel.decode(write_png([samples.length, 1, 16, 0, 0, 0, 0], Zlib.deflate("\0".b + samples.pack("n*"))))
+      expect(image.bytes.unpack("Cx3" * samples.length)).to eq(samples.map { |sample| (sample * 255r / 65_535).round })
+    end
+
+    it "ignores an orientation that does not exist" do
+      read = ->(value) { Tessel.decode(write_png([1, 1, 8, 6, 0, 0, 0], Zlib.deflate("\0\1\2\3\4"), { "eXIf" => "II*\0".b + [8, 1, 0x112, 3, 1, value, 0].pack("VvvvVvv") })).orientation }
+      expect([0, 1, 6, 8, 9].map(&read)).to eq([1, 1, 6, 8, 1])
+    end
+
     it "reads texts of all kinds up to the limit for all of them together" do
       data = Zlib.deflate("\0\1\2\3\4")
       texts = { "tEXt" => "caf\xE9\0\xFCber".b, "zTXt" => "long\0\0".b + Zlib.deflate("z" * 3000), "iTXt" => "key\0\1\0de\0Name\0".b + Zlib.deflate("gr\u00FC\u00DFe" * 500) }
@@ -1025,6 +1183,15 @@ RSpec.describe Tessel do
         expect(Tessel.decode(single, max_metadata_bytes: size).metadata.length).to eq(1)
         [size - 1, 2, 0].each { |limit| expect { Tessel.decode(single, max_metadata_bytes: limit) }.to raise_error(Tessel::LimitError) }
       end
+      plain = ->(key, value) { ["iTXt", "#{key}\0\0\0\0\0#{value}"] }
+      [[plain.call("ab", "c" * 5)], [plain.call("a", "bc"), ["tEXt", "de\0fg"]], [["tEXt", "de\0fg"], plain.call("a", "bc")], [["zTXt", "de\0\0".b + Zlib.deflate("fg")], ["tEXt", "a\0bc"]]].each do |list|
+        single = write_png([1, 1, 8, 6, 0, 0, 0], data, list)
+        expect(Tessel.decode(single, max_metadata_bytes: 7).metadata.length).to eq(list.length)
+        expect { Tessel.decode(single, max_metadata_bytes: 6) }.to raise_error(Tessel::LimitError), list.inspect
+      end
+      noise = Random.new(77).bytes(6000).unpack1("H*")
+      expect(Tessel.decode(write_png([1, 1, 8, 6, 0, 0, 0], data, { "zTXt" => "a\0\0".b + Zlib.deflate(noise) })).metadata).to eq("a" => noise)
+      expect { Tessel.decode(write_png([1, 1, 8, 6, 0, 0, 0], data, { "iTXt" => "key\0" })) }.to raise_error(Tessel::DecodeError, "invalid PNG iTXt chunk")
       expect(Tessel.decode(write_png([1, 1, 8, 6, 0, 0, 0], data), max_metadata_bytes: 0).metadata).to eq({})
       expect { Tessel.decode(png, max_metadata_bytes: 1.5) }.to raise_error(ArgumentError, "max_metadata_bytes must be non-negative")
     end
@@ -1049,6 +1216,7 @@ RSpec.describe Tessel do
         list = chunks.call(color_type: type, metadata: {})
         expect([list[0][1].getbyte(9), rows.call(list)]).to eq([number, bytes])
       end
+      expect(chunks.call(metadata: { Title: 1, "k" * 79 => "a", "k" * 80 => "b" }).map(&:first)[1..3]).to eq(%w[tEXt tEXt iTXt])
       list = chunks.call(color_type: :palette, metadata: {})
       # The translucent color leads, so tRNS needs one byte.
       expect([list.assoc("PLTE")[1].bytes, list.assoc("tRNS")[1].bytes, list[0][1].getbyte(8), rows.call(list)]).to eq([[0, 0, 255, 255, 0, 0, 0, 255, 0], [9], 2, [0, 0b01_10_00_00]])
@@ -1410,6 +1578,15 @@ RSpec.describe Tessel do
       # A thumbnail in the Exif data has a frame of its own.
       expect(size.call(jpeg.sub("\xFF\xD8".b) { "\xFF\xD8\xFF\xFF\xE1".b + [jpeg.bytesize + 2].pack("n") + jpeg })).to eq([300, 7])
       expect(size.call("P6 # wide\n12\n# high\n 5 255\n")).to eq([12, 5])
+      expect(size.call("P6 ##{"x" * 5000}\n12 5 255\n")).to eq([12, 5])
+      segment = ->(marker, content) { [0xFF, marker, content.bytesize + 2].pack("CCn") + content }
+      frame = ->(marker) { segment.call(marker, [8, 7, 300, 1, 1, 17, 0].pack("CnnC4")) }
+      expect(size.call("\xFF\xD8".b + frame.call(0xC0))).to eq([300, 7])
+      # Tables, reserved markers, stray bytes, and markers without content come before the frame.
+      [0xC4, 0xC8, 0xCC, 0xBF, 0xD0, 0xFE].each { |marker| expect(size.call("\xFF\xD8".b + segment.call(0xDB, "\0") + (marker == 0xD0 ? "\xFF\xD0".b : frame.call(marker).sub("\1\x2C".b, "\0\1".b)) + frame.call(0xCF))).to eq([300, 7]), marker.to_s(16) }
+      expect(size.call("\xFF\xD8".b + segment.call(0xDB, "\0" * 20) + "abc\xFF\0\xFF\1\xFF\xD0\xFF\xD8".b + frame.call(0xC1))).to eq([300, 7])
+      # The frame of what follows the scan or the end is not that of the image.
+      ["\xFF\xD9".b, segment.call(0xDA, "\0")].each { |stop| expect { size.call("\xFF\xD8".b + segment.call(0xDB, "\0" * 20) + stop + frame.call(0xC0)) }.to raise_error(Tessel::DecodeError, "invalid JPEG header") }
       expect(size.call("BM".b + [0, 0, 26, 40, 9, -4].pack("L<4l<2"))).to eq([9, 4])
       expect(size.call("BM".b + [0, 0, 26, 12, 9, 4].pack("L<4S<2"))).to eq([9, 4])
 
@@ -2058,7 +2235,8 @@ RSpec.describe Tessel do
       value = PlainJPEG::CODES[16][1] + "1"
       bits = [value + finish * 15 + PlainJPEG::CODES[16][0xE0] + "0" * 13 + "1" + value + flat_blocks + "1" * 64].pack("B*").gsub("\xFF".b, "\xFF\0".b)
       image = Tessel::JPEG.decode(large + bits + "\0" * 2048, min_size: [256, 258])
-      expect((0...image.bytes.bytesize / 4).select { |place| image.bytes.getbyte(place * 4) != 128 }.map { |place| place / 512 * 128 + place % 256 / 2 }.uniq).to eq([0, 16_400])
+      levels = image.bytes.unpack("Cx3" * (256 * 258))
+      expect(levels.each_index.select { |place| levels[place] != 128 }.map { |place| place / 512 * 128 + place % 256 / 2 }.uniq).to eq([0, 16_400])
       # No value has more than 12 bits.
       long = [[0xC4, [0, 0, 1, 1, *[0] * 13, 12, 13].pack("C*")], [0xC4, [16, 0, 2, 1, *[0] * 13, 0, 12, 13].pack("C*")]]
       coded = lambda do |bits, progressive, first = 0|
