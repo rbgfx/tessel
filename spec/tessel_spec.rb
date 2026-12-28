@@ -1767,6 +1767,104 @@ RSpec.describe Tessel do
       expect { Tessel::JPEG.decode(start.byteslice(0..-3) + scan * 500) }.to raise_error(Tessel::LimitError, "JPEG has more than 500 scans")
     end
 
+    # Returns the segments of a file up to its scan.
+    def segments_of(file)
+      place = 2
+      list = []
+      until list.last&.first == 0xDA
+        length = file.byteslice(place + 2, 2).unpack1("n")
+        list << [file.getbyte(place + 1), file.byteslice(place + 4, length - 2)]
+        place += 2 + length
+      end
+      list
+    end
+
+    it "writes the coefficients that the cosine transform and the quality give" do
+      zigzag = (0..63).sort_by { |place| (place / 8 + place % 8).then { |sum| [sum, sum.even? ? place % 8 : place / 8] } }
+      waves = Array.new(8) { |u| Array.new(8) { |x| Math.cos((2 * x + 1) * u * Math::PI / 16) * (u.zero? ? Math.sqrt(0.5) : 1) / 2 } }
+      random = Random.new(64)
+      levels = Array.new(24) { |y| Array.new(40) { |x| (128 + 60 * Math.sin(x * y / 40.0) + random.rand(-(x + y)..(x + y))).round.clamp(0, 255) } }
+      image = Tessel::Image.from_rgba(40, 24, levels.flatten.flat_map { |level| [level, level, level, 255] }.pack("C*"))
+      [100, 91, 70, 50, 20, 5].each do |quality|
+        file = Tessel::JPEG.encode(image, quality: quality)
+        table = segments_of(file).assoc(0xDB)[1].bytes.drop(1)
+        blocks = Array.new(3) do |row|
+          Array.new(5) do |column|
+            pixels = Array.new(8) { |y| levels[row * 8 + y][column * 8, 8].map { |level| level - 128 } }
+            rows = pixels.map { |line| waves.map { |wave| wave.zip(line).sum { |a, b| a * b } } }
+            zigzag.each_with_index.map { |place, index| (0..7).sum { |y| waves[place / 8][y] * rows[y][place % 8] }.fdiv(table[index]).round }
+          end
+        end
+        expected, written = [PlainJPEG.new(40, 24, [{ across: 1, down: 1, blocks: blocks }], tables: { 0 => table }).to_s, file].map { |bytes| Tessel::JPEG.decode(bytes) }
+        # A value halfway between two steps may go to either one.
+        differences = [expected, written].map { |decoded| decoded.bytes.bytes }.transpose.map { |a, b| (a - b).abs }
+        expect(differences.count(0)).to be > differences.length * 0.85
+        expect(differences.max).to be <= 8
+      end
+    end
+
+    it "writes the tables of the standard for quality 50, and a share of them for others" do
+      luma = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+              18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+      color = Array.new(64, 99).tap { |table| { 0 => 17, 1 => 18, 2 => 24, 3 => 47, 8 => 18, 9 => 21, 10 => 26, 11 => 66, 16 => 24, 17 => 26, 18 => 56, 24 => 47, 25 => 66 }.each { |place, value| table[place] = value } }
+      zigzag = (0..63).sort_by { |place| (place / 8 + place % 8).then { |sum| [sum, sum.even? ? place % 8 : place / 8] } }
+      image = Tessel::Image.new(17, 9, fill: [200, 40, 90])
+      { 1 => 50r, 10 => 5r, 25 => 2r, 49 => 102 / 100r, 50 => 1r, 75 => 1 / 2r, 89 => 22 / 100r, 90 => 20 / 100r, 100 => 0r }.each do |quality, share|
+        segments = segments_of(Tessel::JPEG.encode(image, quality: quality))
+        tables = [luma, color].map { |table| zigzag.map { |place| (table[place] * share + 1 / 2r).floor.clamp(1, 255) } }
+        expect(segments.map(&:first)).to eq([0xE0, 0xDB, 0xDB, 0xC0, 0xC4, 0xC4, 0xC4, 0xC4, 0xDA])
+        expect(segments[0][1]).to eq("JFIF\0\1\1\0\0\1\0\1\0\0".b)
+        expect(segments[1, 2].map { |_, content| content.bytes }).to eq([[0, *tables[0]], [1, *tables[1]]])
+        # Below 90, the colors have half of the width and the height.
+        expect(segments[3][1].bytes).to eq([8, 0, 9, 0, 17, 3, 1, quality < 90 ? 0x22 : 0x11, 0, 2, 0x11, 1, 3, 0x11, 1])
+        expect(segments[4, 4].map { |_, content| content.getbyte(0) }).to eq([0x00, 0x10, 0x01, 0x11])
+        segments[4, 4].each do |_, content|
+          _, *counts = content.unpack("C17")
+          expect(content.bytesize).to eq(17 + counts.sum)
+          # The code of only ones stays free.
+          expect(counts.each.with_index(1).sum { |count, length| count / (2r**length) }).to be < 1
+        end
+        expect(segments[8][1].bytes).to eq([3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
+      end
+    end
+
+    it "keeps flat colors, details, and any size" do
+      random = Random.new(65)
+      [[1, 1], [9, 17], [16, 7], [31, 24]].each do |width, height|
+        [100, 90, 89, 60].each do |quality|
+          color = Array.new(3) { random.rand(256) }
+          flat = Tessel::JPEG.decode(Tessel::JPEG.encode(Tessel::Image.new(width, height, fill: color), quality: quality))
+          expect([flat.width, flat.height]).to eq([width, height])
+          expect(flat.bytes.unpack("C4" * (width * height)).each_slice(4).to_a.uniq.flat_map { |pixel| pixel.zip([*color, 255]).map { |a, b| (a - b).abs } }.max).to be <= { 100 => 2, 90 => 4 }.fetch(quality, 9)
+        end
+        # Colors that change slowly from pixel to pixel, and brightness that jumps.
+        pixels = Array.new(width * height) { |index| [index % width * 3 + 60, index / width * 3 + 60, (index % width + index / width) * 2 + 60].map { |level| level + index % 7 * 9 } << 255 }
+        details = Tessel::JPEG.decode(Tessel::JPEG.encode(Tessel::Image.from_rgba(width, height, pixels.flatten.pack("C*")), quality: 100))
+        expect(details.bytes.bytes.zip(pixels.flatten).map { |a, b| (a - b).abs }.max).to be <= 3
+        smooth = Tessel::JPEG.decode(Tessel::JPEG.encode(Tessel::Image.from_rgba(width, height, pixels.flatten.pack("C*")), quality: 89))
+        expect(smooth.bytes.bytes.zip(pixels.flatten).sum { |a, b| (a - b).abs }.fdiv(width * height * 4)).to be < 4
+      end
+    end
+
+    it "draws each translucent pixel over the background, rounded to the nearest level" do
+      pixels = [[0, 100, 255, 128], [10, 20, 30, 1], [200, 0, 90, 254], [255, 255, 255, 0]].flat_map { |pixel| [pixel] * 8 }
+      image = Tessel::Image.from_rgba(32, 8, (pixels * 8).flatten.pack("C*"))
+      over = pixels.map { |*color, alpha| color.zip([240, 10, 77]).map { |front, back| ((front * alpha + back * (255 - alpha)) / 255r).round } << 255 }
+      expect(Tessel::JPEG.encode(image, background: [240, 10, 77])).to eq(Tessel::JPEG.encode(Tessel::Image.from_rgba(32, 8, (over * 8).flatten.pack("C*"))))
+      expect(Tessel::JPEG.encode(image)).to eq(Tessel::JPEG.encode(image, quality: 90, background: "white"))
+    end
+
+    it "splits a long color profile, and accepts images up to the largest size" do
+      profile = Random.new(66).bytes(65_519 * 2 + 1)
+      parts = segments_of(Tessel::JPEG.encode(Tessel::Image.new(1, 1), icc_profile: profile)).select { |marker, _| marker == 0xE2 }.map(&:last)
+      expect(parts.map { |part| part.byteslice(0, 14) }).to eq((1..3).map { |number| "ICC_PROFILE\0".b + [number, 3].pack("CC") })
+      expect(parts.map { |part| part.byteslice(14..) }.join).to eq(profile)
+      # The largest size gets as far as the wrong color.
+      [[65_535, 1], [1, 65_535]].each { |sides| expect { Tessel::JPEG.encode(Tessel::Image.new(*sides), background: "none") }.to raise_error(ArgumentError, /color/) }
+      [[65_536, 1], [1, 65_536], [1, 0]].each { |sides| expect { Tessel::JPEG.encode(Tessel::Image.new(*sides)) }.to raise_error(ArgumentError, "JPEG images must have between 1 and 65535 pixels in width and height") }
+      [101, 0, 50.0, "90"].each { |quality| expect { Tessel::JPEG.encode(Tessel::Image.new(1, 1), quality: quality) }.to raise_error(ArgumentError, "JPEG quality must be an integer between 1 and 100") }
+    end
+
     it "names what is wrong with the data of a scan" do
       header = ->(file) { file.to_s.then { |bytes| bytes.byteslice(0, bytes.index("\xFF\xDA".b)) } }
       single = [flat([[128]])]
