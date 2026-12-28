@@ -216,7 +216,7 @@ width, height = Tessel.size("out.jpg")
 
 `Tessel.read` and `Tessel.decode` raise `Tessel::DecodeError` for broken files,
 `Tessel::UnsupportedError` for other formats, and `Tessel::LimitError` for files
-that are too large. All three are kinds of `ArgumentError`. Lower `max_pixels:`
+that are too large. `rescue Tessel::Error` catches all three. Lower `max_pixels:`
 for uploads. PNG text of more than 1 MiB, which some editors write, needs a
 larger `max_metadata_bytes:`:
 

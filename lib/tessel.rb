@@ -8,7 +8,10 @@ require_relative "tessel/named_colors"
 module Tessel
   SIGNATURE = "\x89PNG\r\n\x1a\n".b.freeze
 
-  class Error < StandardError; end
+  class Error < StandardError
+    # These errors are kinds of ArgumentError, and `rescue Error` catches them too.
+    def self.===(error) = super || (equal?(Error) && [DecodeError, UnsupportedError, LimitError].any? { |kind| kind === error })
+  end
   class DecodeError < ArgumentError
     attr_reader :offset, :chunk
 

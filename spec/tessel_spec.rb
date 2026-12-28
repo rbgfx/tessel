@@ -1,6 +1,18 @@
 # frozen_string_literal: true
 
 RSpec.describe Tessel do
+  it "catches all of its errors by their base class" do
+    [Tessel::DecodeError, Tessel::UnsupportedError, Tessel::LimitError].each do |kind|
+      caught = begin
+        raise kind, "message"
+      rescue Tessel::Error => error
+        error
+      end
+      expect(caught).to be_a(kind).and be_a(ArgumentError)
+    end
+    expect(Tessel::Error === ArgumentError.new).to be(false)
+  end
+
   it "has a version number" do
     expect(Tessel::VERSION).not_to be nil
   end
